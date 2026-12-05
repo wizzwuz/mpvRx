@@ -14,10 +14,6 @@ import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.network.awaitResponse
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -30,6 +26,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
 
 /** Signals that the resuming attempt must be abandoned and retried without a Range header. */
 private object RetryWithoutRangeSignal : IOException("Stored partial is not resumable")
@@ -38,52 +38,46 @@ class UpdateManager(
   private val context: Context,
 ) {
   private val client = OkHttpClient.Builder().build()
-  private val json = Json {
-    ignoreUnknownKeys = true
-    coerceInputValues = true
-  }
+  private val json =
+    Json {
+      ignoreUnknownKeys = true
+      coerceInputValues = true
+    }
 
-  suspend fun checkForUpdate(
-    channel: AppUpdateChannel,
-    forceShow: Boolean = false,
-  ): Release? {
+  suspend fun checkForUpdate(forceShow: Boolean = false): Release? {
     // Return null immediately if update checks are disabled for this build.
     if (!BuildConfig.ENABLE_UPDATE_FEATURE) {
       return null
     }
 
-    val release =
-      getLatestRelease(
-        when (channel) {
-          AppUpdateChannel.STABLE -> STABLE_RELEASE_URL
-          AppUpdateChannel.PREVIEW -> PREVIEW_RELEASE_URL
-        },
-      )
-    if (selectUpdateAsset(release) == null) {
+    val ci = usesCiUpdates(context)
+    val release = getLatestRelease(if (ci) CI_RELEASE_URL else STABLE_RELEASE_URL, allowMissing = ci) ?: return null
+    if (ci && !release.isCiBuild) throw IOException("Unrecognized CI build tag: ${release.tagName}")
+    val asset = selectUpdateAsset(release)
+    if (asset == null) {
+      if (ci) throw IOException("No verified CI APK for this package")
       return null
     }
     val prefs = context.getSharedPreferences("mpvrx_prefs", Context.MODE_PRIVATE)
     val ignoredVersion =
-      prefs.getString(ignoredVersionKey(channel), null)
-        ?: if (channel == AppUpdateChannel.STABLE) prefs.getString(LEGACY_IGNORED_VERSION_KEY, null) else null
+      if (ci) {
+        prefs.getString(IGNORED_CI_VERSION_KEY, null)
+      } else {
+        prefs.getString(IGNORED_VERSION_KEY, null) ?: prefs.getString(LEGACY_IGNORED_VERSION_KEY, null)
+      }
 
     // If this version was ignored, don't show it unless forced (manual check)
-    val isIgnored =
-      ignoredVersion == release.updateKey ||
-        (channel == AppUpdateChannel.STABLE && ignoredVersion == release.tagName.removePrefix("v"))
+    val isIgnored = ignoredVersion == release.tagName || ignoredVersion == release.tagName.removePrefix("v")
     if (!forceShow && isIgnored) {
       return null
     }
 
     val isNewer =
-      when (channel) {
-        AppUpdateChannel.STABLE -> {
-          val currentVersion = BuildConfig.VERSION_NAME.substringBefore('-')
-          isNewerVersion(release.tagName.removePrefix("v"), currentVersion)
-        }
-        AppUpdateChannel.PREVIEW -> isNewerPreviewBuild(release)
+      if (ci) {
+        checkNotNull(release.ciApkVersionCode(asset)) > installedVersionCode()
+      } else {
+        isNewerVersion(release.tagName.removePrefix("v"), stableVersionFloor())
       }
-
     return if (isNewer) {
       release
     } else {
@@ -91,37 +85,19 @@ class UpdateManager(
     }
   }
 
-  /**
-   * Preview feeds publish the newest CI build of master. Commit counts order
-   * builds, but an amended or force-pushed master publishes a different commit at the same count,
-   * which must still reach users who already run that count.
-   */
-  private fun isNewerPreviewBuild(release: Release): Boolean {
-    val remoteBuild = release.previewBuildNumber ?: return false
-    if (remoteBuild != BuildConfig.GIT_COUNT) return remoteBuild > BuildConfig.GIT_COUNT
-
-    return !BuildConfig.IS_PREVIEW_BUILD || isDifferentCommit(release.commitSha)
-  }
-
-  private fun isDifferentCommit(remoteSha: String?): Boolean {
-    val local = BuildConfig.GIT_SHA.trim()
-    val remote = remoteSha?.trim().orEmpty()
-    if (!GIT_SHA_REGEX.matches(local) || !GIT_SHA_REGEX.matches(remote)) return false
-    return !remote.startsWith(local, ignoreCase = true) && !local.startsWith(remote, ignoreCase = true)
-  }
-
-  internal fun isInstalledRelease(release: Release): Boolean =
-    when {
-      release.isPreview -> BuildConfig.IS_PREVIEW_BUILD &&
-        release.previewBuildNumber == BuildConfig.GIT_COUNT && !isDifferentCommit(release.commitSha)
-      else -> !BuildConfig.IS_PREVIEW_BUILD &&
-        release.tagName.removePrefix("v") == BuildConfig.VERSION_NAME.substringBefore('-')
+  internal fun isInstalledRelease(release: Release): Boolean {
+    if (release.isCiBuild) {
+      return selectUpdateAsset(release)?.let(release::ciApkVersionCode)?.let { it <= installedVersionCode() } == true
     }
+    val releaseVersion = release.tagName.removePrefix("v")
+    return if (BuildConfig.CI_STABLE_VERSION.isNotEmpty()) {
+      !isNewerVersion(releaseVersion, stableVersionFloor())
+    } else {
+      releaseVersion == BuildConfig.VERSION_NAME.substringBefore('-')
+    }
+  }
 
-  fun ignoreVersion(
-    version: String,
-    channel: AppUpdateChannel,
-  ) {
+  fun ignoreVersion(release: Release) {
     // No-op if update feature is disabled
     if (!BuildConfig.ENABLE_UPDATE_FEATURE) {
       return
@@ -130,19 +106,35 @@ class UpdateManager(
     val prefs = context.getSharedPreferences("mpvrx_prefs", Context.MODE_PRIVATE)
     prefs
       .edit()
-      .putString(ignoredVersionKey(channel), version)
+      .putString(if (release.isCiBuild) IGNORED_CI_VERSION_KEY else IGNORED_VERSION_KEY, release.tagName)
       .apply()
   }
 
-  private suspend fun getLatestRelease(url: String): Release =
+  private suspend fun getLatestRelease(
+    url: String,
+    allowMissing: Boolean,
+  ): Release? =
     withContext(Dispatchers.IO) {
-      val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+      val request =
+        Request
+          .Builder()
+          .url(url)
+          .header("Cache-Control", "no-cache")
+          .build()
       client.newCall(request).awaitResponse().use { response ->
+        if (allowMissing && response.code == 404) return@withContext null
         if (!response.isSuccessful) throw IOException("Unexpected code $response")
         val responseBody = response.body.string()
         json.decodeFromString<Release>(responseBody)
       }
     }
+
+  private fun stableVersionFloor(): String {
+    val version = BuildConfig.VERSION_NAME.substringBefore('-')
+    val ciStableVersion = BuildConfig.CI_STABLE_VERSION
+    // A rollback can have a lower display version but still outrank the stable APK in its band.
+    return if (ciStableVersion.isNotEmpty() && isNewerVersion(ciStableVersion, version)) ciStableVersion else version
+  }
 
   private fun isNewerVersion(
     remote: String,
@@ -160,13 +152,21 @@ class UpdateManager(
     return false
   }
 
-  private fun ignoredVersionKey(channel: AppUpdateChannel): String =
-    "ignored_version_${channel.name.lowercase()}"
-
   /** The exact APK this install would download: same distribution, and the same ABI package when known. */
   fun selectUpdateAsset(release: Release): Asset? {
     if (!BuildConfig.ENABLE_UPDATE_FEATURE) return null
-    return selectBestApkAsset(release.updateAssets)
+    val assets =
+      if (release.isCiBuild) {
+        release.assets.filter { asset ->
+          release.ciApkVersionCode(asset) != null &&
+            asset.size > 0L &&
+            asset.expectedSha256 != null &&
+            asset.downloadUrl == "$CI_ASSET_URL/${release.tagName}/${asset.name}"
+        }
+      } else {
+        release.assets
+      }
+    return selectBestApkAsset(assets)
   }
 
   fun downloadUpdate(release: Release): Flow<Float> {
@@ -225,10 +225,7 @@ class UpdateManager(
 
   /** build.gradle.kts encodes the installed APK's ABI package in the last digit of its versionCode. */
   private fun installedApkAbi(): String? {
-    val versionCode =
-      runCatching {
-        PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
-      }.getOrNull() ?: return null
+    val versionCode = runCatching(::installedVersionCode).getOrNull() ?: return null
     val abi =
       when ((versionCode % 10).toInt()) {
         0 -> APK_UNIVERSAL
@@ -241,11 +238,14 @@ class UpdateManager(
     return abi?.takeIf { it == APK_UNIVERSAL || it in Build.SUPPORTED_ABIS }
   }
 
+  private fun installedVersionCode(): Long =
+    PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
+
   private fun primaryDeviceAbi(): String? = Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it in APK_ABIS }
 
   /**
-   * CI rebuilds at the same commit count reuse asset names, so the published content hash keeps
-   * their downloads (and resumable partials) from being mistaken for one another.
+   * A re-uploaded asset can keep its name, so the published content hash keeps its downloads
+   * (and resumable partials) from being mistaken for one another.
    */
   private fun localApkFile(asset: Asset): File {
     val name =
@@ -291,7 +291,8 @@ class UpdateManager(
       val alreadyDownloaded = if (allowResume) partial.takeIf { it.isFile }?.length() ?: 0L else 0L
 
       val request =
-        Request.Builder()
+        Request
+          .Builder()
           .url(asset.downloadUrl)
           .apply { if (alreadyDownloaded > 0L) header("Range", "bytes=$alreadyDownloaded-") }
           .build()
@@ -351,8 +352,8 @@ class UpdateManager(
           }
           emit(100f)
         } finally {
-          runCatching { inputStream.close() }
-          runCatching { outputStream.close() }
+          val _ = runCatching { inputStream.close() }
+          val _ = runCatching { outputStream.close() }
         }
       }
     }
@@ -402,24 +403,28 @@ class UpdateManager(
     }
   }
 
-  private fun progressOf(downloaded: Long, total: Long?): Float =
+  private fun progressOf(
+    downloaded: Long,
+    total: Long?,
+  ): Float =
     if (total != null && total > 0L) ((downloaded.toDouble() / total) * 100).toFloat().coerceIn(0f, 99f) else -1f
 
-  suspend fun getApkFile(release: Release): File? = withContext(Dispatchers.IO) {
-    // Return null if update feature is disabled
-    if (!BuildConfig.ENABLE_UPDATE_FEATURE) {
-      return@withContext null
-    }
+  suspend fun getApkFile(release: Release): File? =
+    withContext(Dispatchers.IO) {
+      // Return null if update feature is disabled
+      if (!BuildConfig.ENABLE_UPDATE_FEATURE) {
+        return@withContext null
+      }
 
-    val asset = selectUpdateAsset(release) ?: return@withContext null
-    val file = localApkFile(asset).takeIf { it.isFile } ?: return@withContext null
-    try {
-      verifyDownload(file, asset, resumed = false)
-      file
-    } catch (_: IOException) {
-      null
+      val asset = selectUpdateAsset(release) ?: return@withContext null
+      val file = localApkFile(asset).takeIf { it.isFile } ?: return@withContext null
+      try {
+        verifyDownload(file, asset, resumed = false)
+        file
+      } catch (_: IOException) {
+        null
+      }
     }
-  }
 
   fun clearCache() {
     // No-op if update feature is disabled
@@ -430,15 +435,26 @@ class UpdateManager(
     pruneOtherDownloads(emptySet())
   }
 
-  private companion object {
+  internal companion object {
+    const val CI_UPDATES_KEY = "ci_updates"
+    val supportsCiUpdates: Boolean get() = BuildConfig.ENABLE_UPDATE_FEATURE && !BuildConfig.DEBUG
+
+    fun usesCiUpdates(context: Context): Boolean =
+      supportsCiUpdates &&
+        context
+          .getSharedPreferences("mpvrx_prefs", Context.MODE_PRIVATE)
+          .getBoolean(CI_UPDATES_KEY, BuildConfig.CI_STABLE_VERSION.isNotEmpty())
+
     const val STABLE_RELEASE_URL = "https://api.github.com/repos/Riteshp2001/mpvRx/releases/latest"
-    const val PREVIEW_RELEASE_URL = "https://riteshp2001.github.io/mpvRx/latest.json"
+    const val CI_RELEASE_URL = "https://api.github.com/repos/Riteshp2001/mpvRx-updates/releases/latest"
+    const val CI_ASSET_URL = "https://github.com/Riteshp2001/mpvRx-updates/releases/download"
+    const val IGNORED_VERSION_KEY = "ignored_version_stable"
+    const val IGNORED_CI_VERSION_KEY = "ignored_version_ci"
     const val LEGACY_IGNORED_VERSION_KEY = "ignored_version"
     const val PART_SUFFIX = ".part"
     const val LOCAL_HASH_LENGTH = 12
     const val HTTP_PARTIAL_CONTENT = 206
     const val HTTP_RANGE_NOT_SATISFIABLE = 416
-    val GIT_SHA_REGEX = Regex("[0-9a-fA-F]{7,40}")
     val CONTENT_RANGE_REGEX = Regex("bytes (\\d+)-(\\d+)/(?:\\d+|\\*)")
     val HEX_DIGITS = "0123456789abcdef".toCharArray()
   }

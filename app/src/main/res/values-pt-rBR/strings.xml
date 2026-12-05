@@ -69,15 +69,8 @@
   <string name="pref_appearance_thumbnail_generation_summary">Escolha a capa integrada ou um quadro do vídeo.</string>
   <string name="pref_appearance_thumbnail_generation_change_title">Alterar a estratégia de miniaturas?</string>
   <string name="pref_appearance_thumbnail_generation_change_summary">Limpar as miniaturas em cache e recriá-las ao navegar?</string>
-  <string name="pref_appearance_thumbnail_quality_title">Qualidade das miniaturas</string>
-  <string name="pref_appearance_thumbnail_quality_summary">Limite: %1$d px. Imagens maiores usam mais espaço e processamento.</string>
   <string name="pref_appearance_thumbnail_position_title">Posição do quadro da miniatura</string>
   <string name="pref_appearance_thumbnail_position_summary">Capturar o quadro em %1$d%% do vídeo</string>
-  <string name="pref_appearance_thumbnail_parallelism_title">Núcleos para miniaturas</string>
-  <string name="pref_appearance_thumbnail_parallelism_auto">Automático (%1$d de %2$d)</string>
-  <string name="pref_appearance_thumbnail_parallelism_value">%1$d de %2$d</string>
-  <string name="pref_appearance_thumbnail_parallelism_dialog_summary">Mais threads aceleram, mas podem aumentar memória, consumo de bateria e travamentos. Auto é recomendado.</string>
-  <string name="pref_appearance_thumbnail_parallelism_warning">Acima dos %1$d recomendados para este dispositivo. Diminua se as listas travarem ou o app for fechado em segundo plano.</string>
   <string name="pref_appearance_show_network_thumbnails_title">Mostrar miniaturas de rede (experimental)</string>
   <string name="pref_appearance_show_network_thumbnails_summary">Gerar miniaturas para transmissões de rede (pode aumentar o uso de dados em redes móveis)</string>
   <string name="pref_nav_network_title">Mostrar aba Rede</string>
@@ -103,7 +96,6 @@
   <string name="theme_cotton_candy">Algodão-doce</string>
   <string name="theme_doom">Doom</string>
   <string name="theme_green_apple">Maçã verde</string>
-  <string name="theme_lavender">Lavanda</string>
   <string name="theme_midnight">Meia-noite</string>
   <string name="theme_mocha">Mocha</string>
   <string name="theme_strawberry">Morango</string>
@@ -138,13 +130,8 @@
   <string name="pref_autoplay_next_video_summary_disabled">Permanecer no vídeo atual quando ele terminar</string>
   <string name="pref_auto_pip_title">Picture-in-Picture automático</string>
   <string name="pref_auto_pip_summary">Entrar automaticamente no modo PIP ao pressionar Início ou Voltar</string>
-  <string name="pref_auto_pip_home_only_title">PIP apenas com gesto de início</string>
-  <string name="pref_auto_pip_home_only_summary">Apenas o gesto de início ou deslizar ativa o PIP; o botão Voltar fecha o player</string>
-  <string name="pref_enable_video_mini_player_title">Ativar Miniplayer de vídeo</string>
-  <string name="pref_enable_video_mini_player_summary">Minimizar a reprodução de vídeo em um Miniplayer flutuante ao pressionar Voltar</string>
-  <string name="pref_video_mini_player_dependency_title">Ativar reprodução de vídeo em segundo plano?</string>
-  <string name="pref_video_mini_player_dependency_message">Requer reprodução de vídeo em segundo plano.</string>
-  <string name="pref_video_mini_player_dependency_confirm">Ativar e continuar</string>
+  <string name="pref_pip_on_back_title">Voltar ativa picture-in-picture</string>
+  <string name="pref_pip_on_back_summary">Voltar reduz o vídeo a uma janela flutuante em vez de fechá-lo. Desativado: só a tela inicial ativa o picture-in-picture e Voltar fecha o reprodutor.</string>
   <string name="pref_player_keep_screen_on_when_paused_title">Manter a tela ligada quando pausado</string>
   <string name="pref_player_external_display_projection_title">Projeção em tela externa</string>
   <string name="pref_player_external_display_projection_summary">Reproduz em telas HDMI, USB-C ou sem fio com a tela do celular apagada.</string>
@@ -194,6 +181,9 @@
   <string name="pref_player_orientation_reverse_landscape">Paisagem invertida</string>
   <string name="pref_player_orientation_sensor_landscape">Paisagem por sensor</string>
   <string name="pref_player_save_position_on_quit">Salvar posição ao sair</string>
+  <string name="pref_player_watched_threshold_title">Limite de assistido</string>
+  <string name="pref_player_watched_threshold_summary">Marcar o vídeo como assistido quando a reprodução atingir %d%%</string>
+  <string name="pref_player_watched_threshold_summary_never">Nunca marcar como assistido automaticamente</string>
   <string name="pref_player_double_tap_seek_duration">Duração da busca por toque</string>
   <string name="pref_player_custom_skip_duration_title">Duração de salto personalizada</string>
   <string name="pref_player_custom_skip_duration_summary">Duração do avanço pelo botão de salto personalizado</string>
@@ -489,12 +479,13 @@
     <item quantity="other">%1$d segundos</item>
   </plurals>
   <!-- Background Playback -->
-  <string name="pref_audio_background_playback_title">Reprodução em segundo plano (Reprodutor de Áudio)</string>
-  <string name="toast_audio_background_playback_on">Reprodução de áudio em segundo plano ativada</string>
-  <string name="toast_audio_background_playback_off">Reprodução de áudio em segundo plano desativada</string>
-  <string name="pref_audio_background_playback_summary">Manter o áudio tocando ao sair do reprodutor de áudio ou desligar a tela</string>
   <string name="pref_video_background_playback_title">Reprodução em segundo plano (Reprodutor de Vídeo)</string>
-  <string name="pref_video_background_playback_summary">Manter o áudio do vídeo tocando ao sair do reprodutor de vídeo ou desligar a tela</string>
+  <string name="pref_video_background_playback_summary">Continua reproduzindo vídeos ao ir para a tela inicial, trocar de app ou desligar a tela. Mantenha pressionado o botão de segundo plano do reprodutor para fazer isso uma única vez.</string>
+  <string name="pref_video_background_on_back_title">Voltar mantém o vídeo tocando</string>
+  <string name="pref_video_background_on_back_summary">Voltar retorna à lista e o vídeo continua tocando em segundo plano, com os controles na notificação. Desativado: Voltar fecha o vídeo.</string>
+  <string name="toast_background_playback_on">Reprodução em segundo plano ativada</string>
+  <string name="toast_background_playback_off">Reprodução em segundo plano desativada</string>
+  <string name="btn_label_background_playback_once">Reproduzir em segundo plano uma vez</string>
   <string name="deselect_all">Desmarcar tudo</string>
   <string name="select_all">Selecionar tudo</string>
   <string name="invert_selection">Inverter seleção</string>
@@ -519,12 +510,7 @@
   <string name="notification_playing">Reproduzindo</string>
   <string name="notification_add_to_favorites">Adicionar aos favoritos</string>
   <string name="notification_saved_to_favorites">Salvo nos favoritos</string>
-  <string name="notification_chapter_counter">Capítulo %1$d de %2$d</string>
   <string name="notification_playback_progress">%1$s decorridos - %2$s restantes</string>
-  <string name="notification_permission_denied">A permissão de notificações é necessária para os controles de reprodução em segundo plano.</string>
-  <string name="notification_permission_disabled">As notificações estão desativadas para o mpvRx. Ative-as para mostrar os controles de reprodução.</string>
-  <string name="notification_disabled_in_advanced_settings">Ative as notificações nas configurações avançadas para usar a reprodução em segundo plano.</string>
-  <string name="pref_advanced_notification_style">Estilo da notificação</string>
   <!-- Media Info Activity -->
   <string name="pref_player_use_precise_seeking">Usar busca precisa</string>
   <!-- Folders Preferences -->
@@ -598,7 +584,6 @@
   <string name="pref_section_animations">Animações</string>
   <string name="pref_anim_controls_style_title">Estilo de animação dos controles</string>
   <string name="pref_anim_video_open_title">Animação de abertura do vídeo</string>
-  <string name="pref_anim_screen_nav_style_title">Estilo de navegação entre telas</string>
   <string name="pref_anim_speed_title">Velocidade da animação</string>
   <string name="pref_anim_speed_very_fast">Muito rápida (%.1f×)</string>
   <string name="pref_anim_speed_fast">Rápida (%.1f×)</string>
@@ -669,6 +654,7 @@
   <string name="pref_custom_seek_label">Segundos</string>
   <string name="pref_double_tap_seek_area_width_summary">Atual: %1$d%%</string>
   <string name="pref_custom_seek_summary_format">Personalizado (%1$ds)</string>
+  <string name="pref_tv_seek_duration_title">Duração do avanço pelo controle remoto</string>
 
   <!-- ═══════════════════════════════════════════════════════════ -->
   <!-- Player Controls Sections                                   -->
@@ -909,12 +895,15 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="pref_decoder_vulkan_experimental_title">Vulkan (Experimental)</string>
   <string name="hdr_mode_off">Desativado</string>
   <string name="hdr_mode_off_description">Saída SDR normal</string>
+  <string name="hdr_mode_linear_passthrough">Passagem direta linear (hdr-toys)</string>
+  <string name="hdr_mode_linear_passthrough_short">Passagem direta linear</string>
+  <string name="hdr_mode_linear_passthrough_description">Envia HDR para esta tela. Antes, o Astra do hdr-toys ajusta cada vídeo ao brilho máximo da tela. Requer gpu-next com Vulkan.</string>
   <string name="hdr_mode_bt2100_pq_description">PQ no estilo HDR10 com mapeamento de tons Astra e mapeamento de gama Bottosson</string>
   <string name="hdr_mode_bt2100_hlg_description">HDR HLG pela cadeia de shaders Astra e Bottosson do hdr-toys</string>
   <string name="hdr_mode_bt2020_description">Conversão BT.2020 / BT.1886 usando mapeamento de gama do hdr-toys</string>
   <string name="hdr_mode_linear">HDR linear</string>
   <string name="hdr_mode_linear_short">Linear</string>
-  <string name="hdr_mode_linear_description">Pipeline HDR linear através dos shaders Astra e Bottosson do hdr-toys</string>
+  <string name="hdr_mode_linear_description">HDR linear nativo. O mapeamento de tons inverso fica ativo e o mapeamento de tons fica fixo em Clip.</string>
   <string name="pref_section_support">Suporte</string>
   <string name="pref_section_updates">Atualizações</string>
   <string name="pref_section_system">Sistema</string>
@@ -1102,6 +1091,7 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="ui_unpin_videos">Desafixar vídeos</string>
   <string name="ui_pinned_video">Vídeo fixado</string>
   <string name="ui_folder">Pasta</string>
+  <string name="ui_hidden_folder">Pasta oculta (.nomedia)</string>
   <string name="ui_connect_automatically_on_app_launch">Conectar automaticamente ao iniciar o app</string>
   <string name="ui_connecting">Conectando</string>
   <string name="ui_browse">Navegar</string>
@@ -1146,7 +1136,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="ui_create_new_folder">Criar nova pasta</string>
   <string name="ui_folder_name">Nome da pasta</string>
   <string name="ui_go_back">Voltar</string>
-  <string name="ui_go_to_internal_storage">Ir para o armazenamento interno</string>
   <string name="ui_create_folder">Criar pasta</string>
   <string name="ui_ai_is_thinking">A IA está pensando...</string>
   <string name="ui_ai_rename">Renomeação com IA</string>
@@ -1282,7 +1271,7 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="ui_file_permission_desc_playstore">Necessário para acessar e reproduzir arquivos de mídia armazenados no seu dispositivo.</string>
   <string name="ui_file_permission_desc_all_files">Necessário para descobrir arquivos de mídia e legendas no seu dispositivo.</string>
   <string name="ui_notification_permission_title">Notificações</string>
-  <string name="ui_notification_permission_desc">Opcional. Necessário para controles de reprodução, status em segundo plano e alertas de atualização.</string>
+  <string name="ui_notification_permission_desc">Opcional. Usado para o progresso dos downloads e alertas de atualização. Os controles de reprodução funcionam sem ele.</string>
   <string name="ui_audio_record_permission_title">Gravação de áudio</string>
   <string name="ui_audio_record_permission_desc">Opcional. Permite ao visualizador ler os níveis de áudio ao vivo.</string>
   <string name="ui_permission_granted">Concedido</string>
@@ -1843,7 +1832,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="ui_yt_dlp_version">Versão %1$s</string>
   <string name="ui_yt_dlp_commit">Commit %1$s</string>
   <string name="ui_version_unavailable">Versão indisponível</string>
-  <string name="ui_update_channel">Canal de atualização</string>
   <string name="update_whats_new">Novidades</string>
   <string name="update_no_release_notes">Nenhuma nota de versão foi fornecida.</string>
   <string name="update_ready_to_install">Pronto para instalar</string>
@@ -1853,8 +1841,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="update_size">Tamanho</string>
   <string name="update_package">Pacote</string>
   <string name="update_unknown_size">Tamanho desconhecido</string>
-  <string name="update_beta_build_format">Beta r%1$d</string>
-  <string name="ui_beta_badge_suffix">\u0020(Beta)</string>
   <string name="player_video_quality">Qualidade do vídeo</string>
   <string name="player_video_quality_button">Qualidade do vídeo</string>
   <string name="network_bookmark_add">Adicionar pasta aos favoritos</string>
@@ -2205,11 +2191,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="playlist_columns_portrait">Colunas em retrato</string>
   <string name="playlist_columns_landscape">Colunas em paisagem</string>
   <string name="playlist_extension">Extensão do arquivo</string>
-  <string name="pref_background_playback_behavior">Comportamento da reprodução em segundo plano</string>
-  <string name="pref_background_playback_remember">Sempre lembrar minha escolha</string>
-  <string name="pref_background_playback_remember_summary">Manter a escolha de reprodução em segundo plano para os próximos vídeos.</string>
-  <string name="pref_background_playback_per_video">Lembrar a escolha para cada vídeo</string>
-  <string name="pref_background_playback_per_video_summary">Lembra a reprodução em segundo plano para cada vídeo.</string>
   <string name="jellyfin_technical_details">Detalhes técnicos</string>
 
   <!-- Snapshots (frame capture) -->
@@ -2497,7 +2478,7 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="watch_stats_media_breakdown">Detalhamento por mídia</string>
   <string name="watch_stats_overall_playback">Reprodução total</string>
   <string name="network_server_no_matches">Nenhum endereço correspondente. Você ainda pode digitar um.</string>
-  <string name="network_server_none_found">Nenhum servidor anunciado encontrado. Verifique se os dois dispositivos estão na mesma rede, tente novamente ou digite o endereço manualmente.</string>
+  <string name="network_server_none_found">Nenhum servidor encontrado. Verifique se os dois dispositivos estão na mesma rede, tente novamente ou digite o endereço manualmente.</string>
   <string name="network_server_saved">Endereço salvo</string>
   <string name="network_server_nearby">Servidor próximo</string>
   <string name="network_server_this_device">Este dispositivo na rede local</string>
@@ -2506,7 +2487,7 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="network_server_scan">Encontrar servidores próximos</string>
   <string name="network_server_scanning">Procurando servidores próximos…</string>
   <string name="network_server_scan_unavailable">A descoberta está indisponível ou incompleta. Escolha um endereço salvo ou digite um.</string>
-  <string name="network_server_discovery_hint">Encontra servidores anunciados na rede local. Endereços são atalhos; informe as credenciais abaixo.</string>
+  <string name="network_server_discovery_hint">Encontra servidores SMB, FTP, SFTP, WebDAV e DLNA na rede local. Endereços são atalhos; informe as credenciais abaixo.</string>
   <string name="network_smb_username_hint">Use seu nome de usuário ou DOMAIN\\username para uma conta de domínio.</string>
   <string name="pref_playstore_hidden_title">Pastas ocultas selecionadas</string>
   <string name="pref_playstore_hidden_summary">Escolha uma pasta para incluir sua mídia e subpastas.</string>
@@ -2660,47 +2641,10 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="delete_size_unknown">Tamanho desconhecido</string>
   <string name="delete_size_description">Tamanho total: %1$s</string>
 
-  <!-- Thumbnail information -->
-  <string name="media_info_tab_thumbnail">Miniatura</string>
-  <string name="thumbnail_preview_description">Miniatura em cache de %1$s</string>
-  <string name="thumbnail_status_disk">Armazenada em cache no disco</string>
-  <string name="thumbnail_status_memory">Armazenada em cache na memória</string>
-  <string name="thumbnail_status_unreadable">Não foi possível decodificar a imagem em cache</string>
-  <string name="thumbnail_status_missing">Nenhuma miniatura em cache</string>
-  <string name="thumbnail_info_status">Status do cache</string>
-  <string name="thumbnail_info_generator">Política de geração</string>
-  <string name="thumbnail_info_strategy">Seleção de quadro ou capa</string>
-  <string name="thumbnail_strategy_artwork">Capa do álbum</string>
-  <string name="thumbnail_strategy_android">Quadro selecionado pelo Android</string>
-  <string name="thumbnail_info_quality">Qualidade configurada</string>
-  <string name="thumbnail_info_maximum">Limite de tamanho configurado</string>
-  <string name="thumbnail_maximum_value">Até %1$d pixels no lado mais longo</string>
-  <string name="thumbnail_info_dimensions">Dimensões reais da imagem</string>
-  <string name="thumbnail_dimensions_value">%1$d × %2$d pixels</string>
-  <string name="thumbnail_info_format">Formato da imagem em cache</string>
-  <string name="thumbnail_info_size">Tamanho do arquivo em cache</string>
-  <string name="thumbnail_info_memory">Presente no cache de memória do navegador de mídia</string>
-  <string name="thumbnail_info_preview_memory">Memória da prévia</string>
-  <string name="thumbnail_info_frame">Posição do quadro configurada</string>
-  <string name="thumbnail_percent_value">%1$.1f%%</string>
-  <string name="thumbnail_info_jpeg_setting">Configuração do codificador JPEG do aplicativo</string>
-  <string name="thumbnail_jpeg_value">%1$d%%</string>
-  <string name="thumbnail_info_modified">Última atualização do arquivo de cache</string>
-  <string name="thumbnail_info_cache_path">Caminho do arquivo de cache</string>
-  <string name="thumbnail_info_source">URI de origem</string>
-  <string name="thumbnail_yes">Sim</string>
-  <string name="thumbnail_no">Não</string>
-  <string name="thumbnail_refresh">Atualizar informações</string>
-  <string name="thumbnail_generate">Gerar miniatura</string>
-  <string name="thumbnail_quality_note">Esta é a prévia em cache, não um novo quadro. Ela pode ser menor que o limite escolhido.</string>
-  <string name="thumbnail_inspection_failed">Não foi possível ler as informações da miniatura. Tente atualizar.</string>
-  <string name="thumbnail_generation_unavailable">O gerador selecionado não retornou uma miniatura para este arquivo.</string>
-
   <!-- Automatic thumbnail generation -->
   <string name="pref_appearance_thumbnail_generator_summary">Escolha Automático, Extração direta ou MediaStore para miniaturas e capas locais</string>
   <string name="pref_thumbnail_generator_auto">Automático (padrão)</string>
   <string name="pref_thumbnail_generator_auto_summary">Usa primeiro miniaturas do Android, depois Nativo se faltarem. A troca limpa o cache.</string>
-  <string name="thumbnail_strategy_auto">Primeiro MediaStore, depois extração direta como alternativa</string>
 
   <string name="update_download_failed">Falha no download. Toque em Tentar novamente para continuar.</string>
   <string name="update_install_failed">Não foi possível abrir o instalador. Você pode tentar novamente.</string>
@@ -2708,7 +2652,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="update_checking_download">Verificando o APK baixado…</string>
   <string name="update_check_failed">Não foi possível verificar atualizações. Verifique a conexão ou tente mais tarde.</string>
   <string name="update_auto_install">Baixar e instalar automaticamente</string>
-  <string name="update_auto_install_summary">Baixa em redes sem limite e instala quando ocioso. O Android pode pedir permissão.</string>
   <string name="update_download_and_install">Baixar e instalar</string>
   <string name="update_background_downloading">Baixando atualização do aplicativo…</string>
   <string name="update_installing">Instalando atualização…</string>
@@ -2721,7 +2664,6 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="pref_thumbnail_generator_mediastore">MediaStore</string>
   <string name="pref_thumbnail_generator_native_summary">Extrai miniaturas e capas de arquivos locais. A troca limpa o cache.</string>
   <string name="pref_thumbnail_generator_mediastore_summary">Usa miniaturas e capas do Android. A troca limpa o cache. Prévias de rede usam Nativo.</string>
-  <string name="ui_update_channels_summary">Versões estáveis, prévias noturnas ou compilações experimentais de CI.</string>
   <string name="tv_nav_settings">Configurações</string>
   <string name="tv_move_up">Mover para cima</string>
   <string name="tv_move_down">Mover para baixo</string>
@@ -3125,12 +3067,11 @@ Reinicie o aplicativo para que todas as alterações entrem em vigor.</string>
   <string name="pref_floating_lyrics_summary">Mostrar uma cápsula móvel de letras sobre outros apps</string>
   <string name="floating_lyrics_permission">Permita a exibição sobre outros apps para usar letras flutuantes</string>
   <string name="floating_lyrics_unavailable">Não foi possível iniciar as letras flutuantes</string>
-  <string name="floating_lyrics_background_required">Ative primeiro o áudio em segundo plano</string>
   <string name="floating_lyrics_open_player">Abrir player</string>
   <string name="floating_lyrics_dock_left">Mover letras flutuantes para a esquerda</string>
   <string name="floating_lyrics_dock_right">Mover letras flutuantes para a direita</string>
   <string name="floating_lyrics_dismiss">Ocultar até reabrir o mpvRx</string>
   <string name="floating_lyrics_turn_off">Desativar letras flutuantes</string>
   <string name="floating_lyrics_never">Nunca</string>
-  <string name="floating_lyrics_no_lyrics">Nenhuma letra disponível</string>
+  <string name="toast_media_file_missing">Este arquivo não existe mais; a lista será atualizada.</string>
 </resources>

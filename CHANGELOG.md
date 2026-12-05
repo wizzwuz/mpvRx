@@ -2,6 +2,242 @@
 
 These notes are written in plain English and focus on what changed for real use.
 
+## 3.3.0 — Resonance
+
+**Release date:** December 5, 2026 · [Compare every change since 3.2.0 →](https://github.com/Riteshp2001/mpvRx/compare/v3.2.0...v3.3.0)
+
+<p align="center"><strong>Visualizers that sing along. Back gestures that show the way.</strong><br />Voice-reactive visualizers · Predictive back everywhere · Faster folders · Steadier NAS streaming · Beta updates</p>
+
+Every visualizer now reacts to **voices** as well as the beat, and **predictive back** previews where you are going from every screen, the music player, and player sheets. Local folders appear sooner and count more accurately, network shares keep up with high-bitrate video, and sideload builds can follow **signed beta builds** straight from a notification.
+
+> **ℹ️ Build tags used below:** `FongMi` = FongMi APK only · `Sideload` = every build except Google Play · no tag = every build.
+
+---
+
+### 🧭 At a glance
+
+| | Feature | Where to find it | Build |
+| :-: | --- | --- | :-: |
+| 🎤 | **Visualizers react to voices** and turn a full 360° | Music player → Visualizer | All |
+| ↩️ | **Predictive back** with three animation styles | Settings → Appearance → Animations → Back animation style | All |
+| 🎬 | **Video opening and controls animations** | Settings → Appearance → Animations | All |
+| 🗂️ | **Faster folders**, folder emblems, and accurate counts | Home → Folder / Tree / Library | All |
+| 📡 | **Steadier SMB and SFTP streaming** for 4K remuxes | Network | All |
+| 📻 | **SHOUTcast radio** mounts open again | Network → Stream URL / playlists | All |
+| 🗜️ | **Compress from Media Info** | Media Info → Compress | All |
+| 🧪 | **Beta Update** notifications for CI builds | Settings → About → Updates → Beta Update | `Sideload` |
+
+---
+
+### ✨ Release highlights
+
+#### 🎤 Visualizers that react to voices
+
+Every visualizer now responds to singing and speech as well as the beat. Each word sends a ripple through **Blob**, **Galaxy**, and **Particle**, a ring down the **Cuboid** tunnel, and a lift through the middle of the wavy seekbar, while Blob and Galaxy shift color with the voice. A solo instrument in the vocal range, such as a lead guitar, can trigger them too.
+
+- **Free rotation:** drag Blob or Galaxy to turn it a full 360 degrees in any direction, including over the top and underneath. With reduced motion on, Blob still follows your drags; only its automatic spin stays off.
+- **Straight from the decoder:** FongMi builds feed the visualizers the audio mpv decodes, in time with what you hear, so they no longer need the microphone permission. · `FongMi`
+
+#### ↩️ Predictive back everywhere
+
+On Android 14 and newer, swiping back previews where it goes: the previous screen, the Home tab, the music player collapsing into the mini player, closing player sheets, and leaving the player. Pages that slide away exit through the edge where the swipe started.
+
+- The new **Back animation style** setting replaces the screen transition style. Choose **Expressive**, **Peek**, or **Soft fade**; the same style animates opening screens and switching tabs. Expressive is the default and replaces saved Card selections.
+- The first frame of a back swipe no longer shows the page underneath through the page you are leaving (#717).
+- Tabs stay ready once you have visited them, so switching back is instant, and returning from a child screen selects the right tab. The Profile tab's Recently added shelf and playlist covers no longer flash their placeholders when you come back from Settings.
+
+#### 🗂️ Faster, more accurate local browsing
+
+- **Files first:** Folder, Tree, and Library show playable files before optional metadata finishes loading. Tree View and the hidden-folder picker reach deeply nested `.nomedia` and dot folders without changing which folders your hidden-folder settings allow.
+- **Folder emblems:** common folders such as Download, Camera, Movies, Screenshots, WhatsApp, Telegram, and Instagram show a faint icon on their folder art. Folders with a custom icon keep it.
+- **Accurate counts:** Tree View counts videos that are on storage but not yet indexed by Android, including ones inside folders Android already lists, and adds their known durations to folder totals. Refreshing the storage list rebuilds the tree once instead of once per volume.
+- **Blacklists per media type:** a folder blacklisted for video only still shows its audio when the browser includes audio, in both Folder and Tree View, and parent folders no longer count blacklisted files. Playlists still find their items in blacklisted folders.
+- **Minimum duration:** folder listings hide files shorter than the minimum duration once their length is known, as the Library already did.
+
+#### 📡 Network streaming that keeps up
+
+- **SMB:** each stream keeps up to three 512 KiB reads in flight instead of waiting for one 256 KiB read at a time, so Wi-Fi latency spikes no longer starve high-bitrate 4K remuxes. Short reads ask for no more than before, and files that are still being written on the server (a download or a seed) open instead of failing with a sharing violation (#1073).
+- **SFTP:** abandoning a stream after a seek ends its channel at once instead of waiting, without a timeout, for the server to drain it. At most eight channels are open at a time, below OpenSSH's default limit of ten, so rapid seeking and resuming deep into a file no longer stall playback (#1074).
+- **FTP:** listings use MLSD and MLST where the server offers them. Folders with square brackets show their contents, and files with special characters in their names open from those folders.
+- **Radio:** SHOUTcast mounts such as `http://host:port/;stream/1` play again through a small local relay that keeps their stream titles, and direct radio URLs skip yt-dlp.
+
+---
+
+### 🆕 What's new
+
+#### 🎬 Playback and picture
+
+- **Video opening and controls animations** both default to **Off** and offer four styles each. The opening animations, **Fade**, **Cinematic**, **Iris**, and **Curtain**, start once the first frame appears instead of uncovering a black screen. The controls styles, **Slide**, **Fade**, **Cinematic**, and **Bounce**, all follow **Animation speed**.
+- **Format logos:** Media Info and the player's format badges show logos for common video and audio formats.
+- **Screenshots with MediaCodec embed:** screenshots and frame captures work while `vo=mediacodec_embed` (MediaCodec embed and Dolby Vision passthrough) is active, at the video's native size and with subtitles when included (#1053).
+- **Cast:** a Cast session belongs to the app rather than the player that started it, so the remote keeps working after that player closes or Android recreates mpvRx, and the seek bar holds its target while the receiver catches up.
+
+#### 📚 Library and files
+
+- **Compress from Media Info:** videos opened from other apps can be compressed from the Media Info screen. The output goes to Movies/Compressor when the source folder is not writable (#1055).
+- The Library delete confirmation lists the files it will delete (#1057).
+- **Google Play build:** Tree View works with your granted folders even without media permission, like Folder View. Files that only a granted folder can show, such as dot files, also appear in folders Android lists (Folder, Tree, Library, and Music), and whitelists and blacklists match granted folders by their real location.
+
+#### 🔄 Updates
+
+- **Beta Update:** enable **Settings → About → Updates → Beta Update** to be notified about signed builds from successful CI runs. Tap **Download** in the notification to download the APK and start installation. Beta builds may contain bugs. · `Sideload`
+
+---
+
+### 🔧 Improvements and fixes
+
+#### 🎮 Player
+
+- The first moments of audio are no longer muted when a file loads; playback starts after the audio guard releases (#1047).
+- Video-to-Audio playback keeps playing in the background (#1064). The music player's system bars follow the theme, and a sought chapter stays highlighted (#717).
+- The lowest row of video controls keeps a gap from the screen edge when the navigation bar is hidden, matching the top bar's margin in landscape. Above a landscape seekbar, the custom (Lua) buttons sit as far from the track as the buttons below it (#717).
+- Anime4K reads Android's thermal headroom the right way round and ignores invalid readings (#1058).
+- Imported YouTube cookies always win over stale cookie options in custom yt-dlp options or `mpv.conf`.
+- The media notification draws the repeat-off icon correctly and labels each repeat mode.
+
+#### 🎵 Music and library
+
+- Artists and Albums read Matroska tags from `.mka` files (#1060).
+- Up-next rows load covers at row size through the shared thumbnail cache, the player's volume sync runs only while it is visible, and the music playlists tab and library sorting do less work.
+- Folders, playlists, snapshots, network lists, downloads, the Secure Folder, and file pickers no longer cut off early with the mini player showing; the last item and selection actions stay reachable above it.
+- Only the real `Android/data` folder gets its scanning exception. A folder whose name merely starts the same way, such as `Android/database`, skips cache and temp folders as usual.
+
+#### ⚡ Performance and stability
+
+- **Lighter animations:** the now-playing bars, loading placeholders, the dimmed backdrop behind player sheets, the blur on nearby lyrics lines, and expand arrows redraw only while they animate. The playlist sheet redraws only the tracks that changed.
+- **Smoother everyday screens:** lyrics, the lyrics editor, the lyric line under the music controls, the audiobook chapter list, and the audio waveform follow playback without rebuilding the whole screen on every position update. Scrolling no longer rebuilds the navigation bar while its labels slide away, and long lists such as downloads, snapshots, fonts, and Jellyfin libraries reuse rows of the same kind. Copy, move, and Secure Folder progress updates about 20 times a second, so the screen behind the progress dialog stays responsive.
+- Background CPU use is lower, and processes Android ends while cached are no longer reported as crashes (#1061).
+- Fixed a crash while checking for updates that was reported with the Coral theme. No theme change is needed.
+
+#### 📺 Android TV
+
+- Leaving MediaCodec playback is faster, and D-pad focus reaches the subtitle actions (#1063).
+
+#### 🎨 Look and feel
+
+- The legacy navigation bar is rounded along the top, and browser headers keep their rounded lower corners when you select items.
+
+---
+
+### 🧹 Changes to previous features
+
+- **Back animation style** replaces the screen transition style, and **Expressive** replaces saved **Card** selections.
+- **Supported Codecs** shows HDR support with the original text chip again instead of codec logos, and the player's format badges no longer show the subtitle format or CC/SDH badges (#717).
+- **Video renderer:** `gpu-next` stays off unless you turn it on in **Settings → Decoder**. Vulkan remains opt-in.
+- Visualizers no longer ask for the microphone permission. · `FongMi`
+
+## 3.2.0 — Playback
+
+**Release date:** November 28, 2026 · [Compare every change since 3.1.1 →](https://github.com/Riteshp2001/mpvRx/compare/v3.1.1...v3.2.0)
+
+<p align="center"><strong>Your player, your layout. Better listening, wherever you go.</strong><br />Player layout switching · Sharper album art · Background playback · Music sleep timer · LAN discovery · Watched threshold</p>
+
+Switch between the **video and music player layouts**, enjoy sharper covers and more animated artwork, and choose how video behaves when you leave the player. This update also makes seeking smoother, finds more servers on your network, improves sheets across the app, and gives you control over when videos are marked watched.
+
+> **ℹ️ Build tags used below:** `FongMi` = FongMi APK only · `Sideload` = every build except Google Play · no tag = every build.
+
+---
+
+### 🧭 At a glance
+
+| | Feature | Where to find it | Build |
+| :-: | --- | --- | :-: |
+| 🔀 | **Switch player layouts** without changing the playing file | Player → Switch to audio / video player | All |
+| 🖼️ | **High-quality covers** and more motion artwork | Settings → Audio → Artwork | All |
+| 🌙 | **Music sleep timer**, including end of song | Music player → Playlist → Sleep timer | All |
+| 🎧 | **Simpler background playback** and Back controls | Settings → Player → Background playback / Auto Picture-in-Picture | All |
+| 📡 | **Find more local network servers** | Network → Find nearby servers | All |
+| ✅ | **Choose the watched threshold** | Settings → Player → Watched threshold | All |
+| 📺 | **Adjust TV remote seeking** | Settings → Player → Seeking | All |
+| 🌈 | **Linear Passthrough** HDR mode | HDR Screen Output | All |
+
+---
+
+### ✨ Release highlights
+
+#### 🔀 Switch between music and video layouts
+
+Choose the player presentation that suits what you're playing. The video player has a **Switch to audio player** button, and the music player has a **Switch to video player** button. Playback continues as you switch. Audio shown in the video layout uses the same high-quality cover as the music player when available. With video-based orientation selected, audio follows its audio orientation setting instead of being forced to portrait by square artwork. The player follows the selected layout for system bars, volume and brightness feedback, and picture-in-picture.
+
+On tablets, **Dual-pane music player on tablets** lets you choose whether the queue and lyrics appear beside the music player (#1028).
+
+#### 🖼️ Sharper covers and more motion artwork
+
+**High-quality artwork** is on by default. It looks for a matching Apple Music cover up to 3000 px, then a TIDAL cover, even when the file has embedded art. Downloaded covers are cached for later playback; the existing artwork remains the fallback.
+
+- **TIDAL video covers** no longer need developer credentials. **Spotify Canvas** can be used as a final motion-art source with your Spotify session cookie. · `Sideload` for Spotify Canvas
+- Motion clips are cached while they loop and fade in when ready. Immersive artwork fills the screen, and swiping the cover changes tracks as soon as you release it.
+- Embedded covers in Matroska audio files are found more reliably, including in the mini player.
+
+#### 🎧 Background playback that is easier to control
+
+Music and audiobooks keep playing in the background. For video, one **Video Player Background Playback** switch covers Home, app switching, and screen-off. Long-press the player's background button to keep the current video playing once, even when the switch is off.
+
+- **Back keeps the video playing** lets Back return to the list while a video continues with notification controls, or close the video instead. **Back enters picture-in-picture** separately controls whether Back enters PiP when auto-PiP is enabled. Android TV keeps its Back-to-close behavior.
+- The system media notification appears while playback is in the background and works without notification permission. Playback ends and its position is saved when you clear mpvRx from Recents.
+- The **video mini player** and swipe-down-to-minimize gesture have been removed; the audio mini player remains. The old audio background switch, per-video background choice, screen-off-only option, and notification-style selector have also been removed (#1027).
+- Read-ahead cache is preserved when the video surface is lost, so returning from the background need not download the same buffered data again. Audio focus is reacquired when playback starts, unless **Ignore audio focus** is enabled.
+
+#### 🌙 A sleep timer for music
+
+Open the timer from the music player's playlist. Choose 5, 15, 30, or 60 minutes, enter a custom time, or stop at the **end of the current song**. The timer survives collapsing the music player.
+
+#### 📡 Find more servers on your network
+
+**Find nearby servers** now checks the local subnet for SMB, FTP, SFTP, and WebDAV services as well as advertised servers, helping find shares that do not announce themselves. DLNA discovery and connections are more reliable; live tuner streams can play without a known length, and available artwork, artist, and duration are carried into playback (#1017, #1033).
+
+---
+
+### 🆕 What's new
+
+#### 🎬 Playback and picture
+
+- **Watched threshold:** choose the percentage at which a video is marked watched, or turn automatic marking off. The default remains 95%. Music is no longer treated as watched video or offered video watched actions.
+- **Linear Passthrough** adds an hdr-toys BT.2100 PQ output mode for compatible HDR displays. HDR screen output remains off by default; when enabled, Linear Passthrough is the default mode, with a compatible fallback where needed.
+- **Choose the TV seek step:** select a preset or a custom 1–120 seconds. Holding the remote button still accelerates the seek; the default is 10 seconds.
+- **Audio output sheet:** see the current media output, change the output through Android's picker, and adjust media volume where Android allows it.
+- **Swipe settings:** choose whether swipes switch main pages, independently of inner tabs, and use separate swipe actions and zones for audio and video items (#717).
+
+#### 📚 Library and files
+
+- **Hidden folders** show an eye-off badge. Granted `.nomedia` folders also appear in Library and Tree views where supported, including Play Store Tree mode.
+- **Sharper thumbnails:** thumbnails are generated at the size needed for their cards using up to eight cores, without the old quality cap. The thumbnail quality and processing-core settings have been removed; older cached thumbnails regenerate.
+- Recently Played and Recently Added shelves show watched checkmarks and honor grayscale watched thumbnails. Resolution chips use the dimensions known to MediaStore, and subtitle chips better distinguish ASS, SSA, and PGS.
+
+#### 🎨 Sheets and controls
+
+- Bottom sheets and player panels have been refreshed across the app, with clearer headers and more consistent sizing and dragging on phones, tablets, and landscape screens.
+- Player panels retain their Liquid Glass backdrop and opacity, while native HDR uses its compatible translucent treatment. The video controls keep a stable bottom safe area when system bars appear or disappear.
+- The audio button highlights active audio filters. On the first and last queue items, unavailable previous and next buttons are dimmed unless repeat-all wraps the queue.
+
+---
+
+### 🔧 Improvements and fixes
+
+#### 🎮 Player and statistics
+
+- Swipe and seekbar scrubbing no longer block the UI while mpv processes seeks; the seek thumb stays at the requested position until playback catches up. Seeking within the cache no longer shows a misleading network buffering spinner.
+- Videos without a saved position start without waiting for a resume-state restore. Network playback and pinch zoom avoid unnecessary work on the main thread.
+- Open panels and sheets are better protected from accidental dismissal, and closing them keeps previously hidden player controls hidden.
+- Statistics can remain visible with Ambient. On `FongMi`, mpv's OSD is layered above Ambient and album art, including in picture-in-picture. The music layout turns statistics off; switching to the video layout makes them available again. Sync statistics now respect window inset padding.
+- Subtitle window scaling was removed. The bundled mpvlib update fixes decomposed Korean Hangul in subtitles across all builds (#1026, #1037).
+
+#### 🎵 Music, library, and network
+
+- Media notifications and system or Bluetooth controls handle player returns, background transitions, and playback state more reliably. Optional microphone and notification permissions are requested in response to relevant actions instead of repeatedly on return to the app.
+- Opening a deleted file no longer crashes the app, and refreshing the library picks up newly downloaded media more reliably (#1032).
+- TV stream entry is placed below saved connections and bookmarks and no longer opens the keyboard merely on focus (#1035). Jellyfin credits wrap instead of overflowing.
+- Video and subtitle metadata are refreshed more reliably; ASS/SSA and PGS tracks are labeled more accurately.
+
+#### 🧹 Changes to previous features
+
+- Automatic black-bar detection and cropping for Ambient have been removed. Fit, Stretch, Crop, and manual zoom remain available.
+- The automatic missing-subtitle-font downloader and its setting have been removed; subtitle font handling now relies on mpvlib.
+- Preview builds and the preview update channel have been retired. Updates now follow stable GitHub releases.
+- The native playback backend has been updated to **mpvlib 1.1.8.9**.
+
+---
+
 ## 3.1.1 — Motion
 
 **Release date:** November 23, 2026 · [Compare every change since 3.0.2 →](https://github.com/Riteshp2001/mpvRx/compare/v3.0.2...v3.1.1)

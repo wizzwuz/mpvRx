@@ -25,12 +25,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.ui.icons.Icon
@@ -77,8 +78,10 @@ fun NetworkConnectionCard(
     modifier =
       modifier
         .fillMaxWidth()
-        .graphicsLayer(scaleX = scale, scaleY = scale)
-        .pointerInput(Unit) {
+        .graphicsLayer {
+          scaleX = scale
+          scaleY = scale
+        }.pointerInput(Unit) {
           awaitPointerEventScope {
             while (true) {
               val event = awaitPointerEvent()
@@ -168,6 +171,8 @@ fun NetworkConnectionCard(
           text = "Error: $error",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.error,
+          maxLines = 3,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier.padding(top = 8.dp),
         )
       }

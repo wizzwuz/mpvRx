@@ -10,7 +10,6 @@
 package app.gyrolet.mpvrx.ui.browser.medialibrary
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -21,14 +20,17 @@ import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.FoldersPreferences
 import app.gyrolet.mpvrx.preferences.HiddenScanScope
+import app.gyrolet.mpvrx.preferences.VideoSortType
 import app.gyrolet.mpvrx.repository.MediaFileRepository
 import app.gyrolet.mpvrx.ui.browser.base.BaseBrowserViewModel
 import app.gyrolet.mpvrx.ui.browser.videolist.VideoWithPlaybackInfo
 import app.gyrolet.mpvrx.ui.browser.videolist.buildVideoWithPlaybackInfo
 import app.gyrolet.mpvrx.ui.browser.videolist.videoPlaybackIdentifiers
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MetadataRetrieval
 import app.gyrolet.mpvrx.utils.media.PlaybackStateEvents
 import app.gyrolet.mpvrx.utils.media.PlaybackStateOps
+import app.gyrolet.mpvrx.utils.storage.MediaIndexing
 import app.gyrolet.mpvrx.utils.storage.MediaStoreGenerationGuard
 import app.gyrolet.mpvrx.utils.storage.UnindexedVideoDiscovery
 import kotlinx.coroutines.CancellationException
@@ -41,12 +43,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -54,6 +56,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+
+private const val ENRICHMENT_BATCH = 16
 
 class MediaLibraryViewModel(
   application: Application,
@@ -70,6 +74,9 @@ class MediaLibraryViewModel(
   private val whitelistFlow = foldersPreferences.whitelistChanges()
   private val loadRequests = Channel<Boolean>(Channel.CONFLATED)
   private var enrichmentJob: Job? = null
+
+  // Library's own hidden-folder index refresh; see loadData.
+  private var hiddenIndexJob: Job? = null
   private val _videos = MutableStateFlow<List<Video>>(emptyList())
   val videos: StateFlow<List<Video>> =
     combine(
@@ -109,13 +116,19 @@ class MediaLibraryViewModel(
   ): Boolean {
     if (video.path in hidden) return false
     val (whitelistEnabled, whitelist) = whitelistState
-    if (!app.gyrolet.mpvrx.utils.storage.isWhitelistedMediaPath(video.bucketId, whitelistEnabled, whitelist) &&
-      !app.gyrolet.mpvrx.utils.storage.isWhitelistedMediaPath(video.path, whitelistEnabled, whitelist)
-    ) return false
+    if (!app.gyrolet.mpvrx.utils.storage
+        .isWhitelistedMediaPath(video.bucketId, whitelistEnabled, whitelist) &&
+      !app.gyrolet.mpvrx.utils.storage
+        .isWhitelistedMediaPath(video.path, whitelistEnabled, whitelist)
+    ) {
+      return false
+    }
     val blacklist = if (video.isAudio) audioBlacklist else videoBlacklist
     return blacklist.none { folder ->
-      app.gyrolet.mpvrx.utils.storage.isMediaPathInFolder(video.bucketId, folder) ||
-        app.gyrolet.mpvrx.utils.storage.isMediaPathInFolder(video.path, folder)
+      app.gyrolet.mpvrx.utils.storage
+        .isMediaPathInFolder(video.bucketId, folder) ||
+        app.gyrolet.mpvrx.utils.storage
+          .isMediaPathInFolder(video.path, folder)
     }
   }
 
@@ -123,8 +136,10 @@ class MediaLibraryViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       // Restore before consuming refreshes so a slow cache read cannot overwrite a newer list.
       val restored = loadCachedVideos()
-      if (!restored || foldersPreferences.hiddenScanEnabled(HiddenScanScope.LIBRARY) ||
-        UnindexedVideoDiscovery.hasVideos || _videos.value.any { it.uri.scheme == "file" }
+      if (!restored ||
+        foldersPreferences.hiddenScanEnabled(HiddenScanScope.LIBRARY) ||
+        UnindexedVideoDiscovery.hasVideos ||
+        _videos.value.any { it.uri.scheme == "file" }
       ) {
         loadData(force = true)
       }
@@ -133,19 +148,22 @@ class MediaLibraryViewModel(
       loadRequests.receiveAsFlow().collect { force -> loadData(force) }
     }
     viewModelScope.launch(Dispatchers.IO) {
-      val hiddenPreferences = combine(
-        foldersPreferences.includeNoMediaFolders.changes(),
-        foldersPreferences.libraryHiddenScanEnabled.changes(),
-        foldersPreferences.hiddenFolderMarkerNames.changes(),
-        foldersPreferences.sharedScanMarkedFolders.changes(),
-        foldersPreferences.sharedScanDotFolders.changes(),
-        foldersPreferences.sharedIgnoredMarkers.changes(),
-      ) { _ -> Unit }.drop(1)
+      val hiddenPreferences =
+        combine(
+          foldersPreferences.includeNoMediaFolders.changes(),
+          foldersPreferences.libraryHiddenScanEnabled.changes(),
+          foldersPreferences.hiddenFolderMarkerNames.changes(),
+          foldersPreferences.sharedScanMarkedFolders.changes(),
+          foldersPreferences.sharedScanDotFolders.changes(),
+          foldersPreferences.sharedIgnoredMarkers.changes(),
+        ) { _ -> Unit }.drop(1)
       merge(
-        app.gyrolet.mpvrx.utils.media.MediaLibraryEvents.changes.map { true },
+        app.gyrolet.mpvrx.utils.media.MediaLibraryEvents.changes
+          .map { true },
         hiddenPreferences.map { false },
       ).collectLatest { mediaChanged ->
         // Changing Library's scan policy must not destroy the saved Tree snapshot.
+        hiddenIndexJob?.cancel()
         MediaLibraryCache.clear(getApplication())
         MediaFileRepository.invalidateFolderCache()
         if (mediaChanged) MediaStoreGenerationGuard.invalidate(getApplication())
@@ -155,6 +173,11 @@ class MediaLibraryViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       PlaybackStateEvents.changes.collectLatest { mediaIdentifier ->
         if (_videos.value.isNotEmpty()) updatePlaybackInfo(mediaIdentifier)
+      }
+    }
+    viewModelScope.launch {
+      browserPreferences.videoSortType.changes().drop(1).collect { sortType ->
+        if (sortType == VideoSortType.Duration) loadRequests.trySend(true)
       }
     }
   }
@@ -181,7 +204,9 @@ class MediaLibraryViewModel(
       MediaLibraryCache.load(
         getApplication(),
         scanOptionsKey = currentLibraryCacheKey(),
-        requireMetadata = MetadataRetrieval.isVideoMetadataNeeded(browserPreferences),
+        requireMetadata =
+          MetadataRetrieval.isVideoMetadataNeeded(browserPreferences) ||
+            browserPreferences.videoSortType.get() == VideoSortType.Duration,
       ) ?: return false
     _videos.value = cached
     _isLoading.value = false
@@ -197,7 +222,6 @@ class MediaLibraryViewModel(
     // comes from refresh() and always re-reads. The MediaStore check queries providers, so it runs
     // off the main thread.
     withContext(Dispatchers.IO) {
-      enrichmentJob?.cancel()
       if (!force &&
         !foldersPreferences.hiddenScanEnabled(HiddenScanScope.LIBRARY) &&
         _videos.value.isNotEmpty() &&
@@ -206,12 +230,14 @@ class MediaLibraryViewModel(
         Log.d(tag, "MediaStore unchanged, keeping current media library")
         return@withContext
       }
+      enrichmentJob?.cancel()
       try {
         // Read before scanning: recording the generation afterwards would bless a MediaStore newer
         // than the data, and the next cold boot would keep a stale list.
         val observedGeneration = MediaStoreGenerationGuard.currentToken(getApplication())
         val scanCacheKey = currentLibraryCacheKey()
-        val metadataEnriched = MetadataRetrieval.isVideoMetadataNeeded(browserPreferences)
+        val needsDuration = browserPreferences.videoSortType.get() == VideoSortType.Duration
+        val needsMetadata = needsDuration || MetadataRetrieval.isVideoMetadataNeeded(browserPreferences)
 
         if (_videos.value.isEmpty()) {
           _isLoading.value = true
@@ -220,30 +246,68 @@ class MediaLibraryViewModel(
           MediaFileRepository.getAllVideos(
             context = getApplication(),
             includeAudioOverride = true,
+            deferFileMetadata = true,
           )
 
-        // Reuse durations learned in any browser mode before showing the fresh listing.
-        // Only genuinely missing metadata may open documents, after the list is visible.
-        val videoList = MetadataRetrieval.restoreCachedContentMetadata(scannedVideos, metadataCache)
-        publishVideos(videoList, scanCacheKey, observedGeneration, metadataEnriched = false)
-
-        if (metadataEnriched) {
-          // Metadata must never hold the refresh queue. The next listing cancels this work.
-          enrichmentJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-              val enriched = MetadataRetrieval.enrichVideosIfNeeded(
-                context = getApplication(),
-                videos = videoList,
-                browserPreferences = browserPreferences,
-                metadataCache = metadataCache,
-              )
-              publishVideos(enriched, scanCacheKey, observedGeneration, metadataEnriched = true)
-            } catch (cancelled: CancellationException) {
-              throw cancelled
-            } catch (error: Exception) {
-              Log.w(tag, "Could not enrich media library", error)
-            }
+        // The listing carries no probed metadata. Publishing it bare replaced the saved list's
+        // durations, chips and watched marks for seconds on every launch, so restore what is known
+        // for each unchanged file first; only files never probed wait for the background pass.
+        val known = MetadataRetrieval.restoreKnownMetadata(scannedVideos, metadataCache, shown = _videos.value)
+        val pending =
+          if (needsMetadata) {
+            MetadataRetrieval.pendingMetadata(known.videos, browserPreferences, known.probedPaths, needsDuration)
+          } else {
+            emptyList()
           }
+        publishVideos(
+          known.videos,
+          scanCacheKey,
+          observedGeneration,
+          metadataEnriched = needsMetadata && pending.isEmpty(),
+        )
+
+        if (pending.isNotEmpty()) {
+          // Metadata must never hold the refresh queue. The next listing cancels this work and
+          // restores whatever it has already probed.
+          enrichmentJob =
+            viewModelScope.launch(Dispatchers.IO) {
+              try {
+                for (batch in pending.chunked(ENRICHMENT_BATCH)) {
+                  showProbedMetadata(
+                    MetadataRetrieval.enrichVideosIfNeeded(
+                      context = getApplication(),
+                      videos = batch,
+                      browserPreferences = browserPreferences,
+                      metadataCache = metadataCache,
+                      needsDuration = needsDuration,
+                    ),
+                  )
+                }
+                publishVideos(_videos.value, scanCacheKey, observedGeneration, metadataEnriched = true)
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                Log.w(tag, "Could not enrich media library", error)
+              }
+            }
+        }
+
+        // .nomedia folders come from Library's own index. Keep it current off the load queue and
+        // list again only when hidden folders were added, changed or removed; the next pass then
+        // finds nothing stale, so this settles.
+        if (foldersPreferences.hiddenScanEnabled(HiddenScanScope.LIBRARY) && hiddenIndexJob?.isActive != true) {
+          hiddenIndexJob =
+            viewModelScope.launch(Dispatchers.IO) {
+              try {
+                if (MediaFileRepository.refreshLibraryHiddenFolders(getApplication(), includeAudioOverride = true)) {
+                  loadRequests.trySend(false)
+                }
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                Log.w(tag, "Could not refresh hidden Library folders", error)
+              }
+            }
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
@@ -283,6 +347,27 @@ class MediaLibraryViewModel(
     _isLoading.value = false
   }
 
+  /** Shows each probed batch as it finishes instead of after the whole library. */
+  private suspend fun showProbedMetadata(probed: List<Video>) {
+    currentCoroutineContext().ensureActive()
+    val byPath = probed.associateBy { it.path }
+    val scanOptions = MediaFileRepository.currentScanOptions(includeAudioOverride = true)
+    val current = _videos.value
+    val updated =
+      current.mapNotNull { video ->
+        val found = byPath[video.path]?.takeIf { it.size == video.size && it.dateModified == video.dateModified }
+        when {
+          found == null -> video
+          // The listing could not apply a minimum duration to a file it had no duration for.
+          scanOptions.includesMedia(found.size, found.duration, found.isAudio) -> found
+          else -> null
+        }
+      }
+    if (updated == current) return
+    _videos.value = updated
+    loadPlaybackInfo(updated)
+  }
+
   override suspend fun deleteVideos(videos: List<Video>): Pair<Int, Int> {
     val targets = videos.distinctBy { it.path }.filterNot { it.path in hiddenVideoPaths.value }
     if (targets.isEmpty()) return 0 to 0
@@ -308,6 +393,10 @@ class MediaLibraryViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       UnindexedVideoDiscovery.refresh(getApplication(), force = true)
       loadRequests.trySend(true)
+    }
+    // A finished download the scanner has not reached yet used to need several refreshes (#1032).
+    viewModelScope.launch(Dispatchers.IO) {
+      MediaIndexing.indexAndNotify(getApplication(), MediaIndexing.recentPlayableFiles())
     }
   }
 
@@ -368,7 +457,10 @@ class MediaLibraryViewModel(
       }
   }
 
-  fun setWatched(video: Video, watched: Boolean) {
+  fun setWatched(
+    video: Video,
+    watched: Boolean,
+  ) {
     viewModelScope.launch(Dispatchers.IO) {
       PlaybackStateOps.setWatched(video, watched)
     }
