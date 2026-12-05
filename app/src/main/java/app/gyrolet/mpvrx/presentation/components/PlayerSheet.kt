@@ -200,12 +200,6 @@ fun PlayerSheet(
         velocityThreshold = { with(density) { 125.dp.toPx() } },
       )
     }
-  // The bottom-aligned sheet has left the screen once it travelled its own height; the rest of
-  // the spring toward the closed anchor is invisible.
-  val sheetOffscreen: () -> Boolean = {
-    val offset = anchoredDraggableState.offset
-    sheetHeightPx > 0 && offset.isFinite() && offset >= sheetHeightPx - 1f
-  }
 
   val scaledSwipeOffset = swipeOffset * 2f
   val currentIsSwipeActive by rememberUpdatedState(isSwipeActive)
