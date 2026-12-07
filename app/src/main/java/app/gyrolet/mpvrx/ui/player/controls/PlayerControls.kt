@@ -78,6 +78,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -99,7 +100,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1138,6 +1141,36 @@ fun PlayerControls(
     LocalPlayerButtonsOpacity provides playerButtonsBackgroundOpacity.coerceIn(0f, 1f),
   ) {
     PlayerControlsContentTheme {
+      val density = LocalDensity.current
+      val showMediaFormatBadges by appearancePreferences.showMediaFormatBadges.collectAsState()
+      var playerRootTopInRootPx by remember { mutableFloatStateOf(0f) }
+      var portraitTopExclusionPx by remember(safeAreaWindow, showSystemStatusBar) { mutableFloatStateOf(0f) }
+      var landscapeTopExclusionPx by remember(safeAreaWindow, showSystemStatusBar) { mutableFloatStateOf(0f) }
+      var bottomExclusionPx by remember { mutableFloatStateOf(0f) }
+      val topSafeInsetPx =
+        when {
+          safeAreaWindow -> WindowInsets.safeDrawing.only(WindowInsetsSides.Top).getTop(density).toFloat()
+          showSystemStatusBar -> WindowInsets.statusBars.getTop(density).toFloat()
+          else -> 0f
+        }
+      val topControlsFallbackPx =
+        topSafeInsetPx +
+          with(density) {
+            (
+              (if (isPortrait) spacing.extraLarge + spacing.medium else spacing.small) +
+                48.dp +
+                if (showMediaFormatBadges) 32.dp else 0.dp
+            ).toPx()
+          }
+      val measuredTopExclusionPx = if (isPortrait) portraitTopExclusionPx else landscapeTopExclusionPx
+      val activeTopExclusionPx = if (measuredTopExclusionPx > 0f) measuredTopExclusionPx else topControlsFallbackPx
+      val activeBottomExclusionPx =
+        if (bottomExclusionPx > 0f) {
+          bottomExclusionPx
+        } else {
+          bottomSafeAreaInsets.getBottom(density).toFloat() +
+            with(density) { (BottomClusterFallbackRowHeight * 2 + spacing.small).toPx() }
+        }
       GestureHandler(
         viewModel = viewModel,
         externalPanelShown = isPlayerDrawerShown,
@@ -1147,10 +1180,13 @@ fun PlayerControls(
           resetControlsTimestamp = System.currentTimeMillis()
         },
         onSeekRipple = { seekRippleRequest = it },
+        topTapExclusionZonePx = activeTopExclusionPx,
+        bottomTapExclusionZonePx = activeBottomExclusionPx,
         modifier =
           modifier
             .fillMaxSize()
             .clipToBounds()
+            .onGloballyPositioned { playerRootTopInRootPx = it.positionInRoot().y }
             .onSizeChanged { playerBounds = it },
       ) {
         key(playbackSessionState.generation) {
@@ -1207,7 +1243,6 @@ fun PlayerControls(
           CompositionLocalProvider(
             LocalLayoutDirection provides LayoutDirection.Ltr,
           ) {
-            val density = LocalDensity.current
             // One cache per orientation, so a rotation bounce on resume reuses real heights instead of fallbacks.
             val portraitHeights = remember { BottomClusterHeights() }
             val landscapeHeights = remember { BottomClusterHeights() }
@@ -1367,6 +1402,10 @@ fun PlayerControls(
                 }
               }
               val idleBandCenter = clusterEdge.coerceAtLeast(0.dp)
+              val calculatedBottomExclusionPx = with(density) { (bottomSafeArea + bottomClusterTop).toPx() }
+              if (bottomExclusionPx != calculatedBottomExclusionPx) {
+                SideEffect { bottomExclusionPx = calculatedBottomExclusionPx }
+              }
               val buttonsBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Buttons] ?: idleBandCenter)
               val seekbarBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Seekbar] ?: idleBandCenter)
               val playbackBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Playback] ?: idleBandCenter)
@@ -2446,7 +2485,18 @@ fun PlayerControls(
                       } else {
                         Modifier
                       },
-                    ).constrainAs(topControls) {
+                    ).onGloballyPositioned { coords ->
+                      if (controlsShown && !areControlsLocked && !areSlidersShown && coords.size.height > 0) {
+                        val bottomInGestureHandler =
+                          (coords.positionInRoot().y + coords.size.height - playerRootTopInRootPx)
+                            .coerceAtLeast(0f)
+                        if (isPortrait) {
+                          portraitTopExclusionPx = bottomInGestureHandler
+                        } else {
+                          landscapeTopExclusionPx = bottomInGestureHandler
+                        }
+                      }
+                    }.constrainAs(topControls) {
                       top.linkTo(parent.top, if (isPortrait) spacing.extraLarge else spacing.small)
                       start.linkTo(parent.start, spacing.large)
                       end.linkTo(parent.end, spacing.large)

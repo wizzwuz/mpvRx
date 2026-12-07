@@ -97,6 +97,8 @@ fun GestureHandler(
   onDismissExternalPanel: () -> Unit = {},
   onLockedTouchSideChanged: (isLeft: Boolean) -> Unit = {},
   onSeekRipple: (SeekRippleRequest) -> Unit = {},
+  topTapExclusionZonePx: Float = 0f,
+  bottomTapExclusionZonePx: Float = 0f,
   content: @Composable BoxScope.() -> Unit = {},
 ) {
   val playerPreferences = koinInject<PlayerPreferences>()
@@ -109,6 +111,8 @@ fun GestureHandler(
   }.collectAsState(initial = PlaybackSession.state.value.generation)
   val currentOnLockedTouchSideChanged by rememberUpdatedState(onLockedTouchSideChanged)
   val currentOnSeekRipple by rememberUpdatedState(onSeekRipple)
+  val currentTopTapExclusionZonePx by rememberUpdatedState(topTapExclusionZonePx)
+  val currentBottomTapExclusionZonePx by rememberUpdatedState(bottomTapExclusionZonePx)
   val subtitleTracks by viewModel.subtitleTracks.collectAsState(emptyList())
   // Pointer handlers outlive recomposition; always resolve against the current tracks.
   val subtitleRegions by rememberUpdatedState<(Float, Float) -> List<SubtitleGestureRegion>> { width, height ->
@@ -537,8 +541,22 @@ fun GestureHandler(
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           beginGesture(down.id.value, down.uptimeMillis)
+          longPressTriggeredDuringTouch = false
           val downPosition = down.position
           val downTime = System.currentTimeMillis()
+          val topExclusionZonePx =
+            max(
+              max(topGestureDeadZonePx, with(density) { 48.dp.toPx() }),
+              currentTopTapExclusionZonePx,
+            )
+          val bottomExclusionZonePx =
+            max(
+              max(bottomGestureDeadZonePx, with(density) { 48.dp.toPx() }),
+              currentBottomTapExclusionZonePx,
+            )
+          val inExclusionZone =
+            downPosition.y < topExclusionZonePx ||
+              downPosition.y > (size.height - bottomExclusionZonePx)
             if (areControlsLocked) {
               currentOnLockedTouchSideChanged(downPosition.x < size.width / 2f)
             }
@@ -672,7 +690,7 @@ fun GestureHandler(
                       positionChange < 100f &&
                       tapCount == 1
 
-                  if (isDoubleTap && !areControlsLocked) {
+                  if (!inExclusionZone && isDoubleTap && !areControlsLocked) {
                     // Valid double-tap detected
                     tapCount = 2
                     lastTapTime = downTime
@@ -724,7 +742,7 @@ fun GestureHandler(
                         viewModel.handleCenterDoubleTap()
                       }
                     }
-                  } else if (isMultiTapContinuation && (isDoubleTapSeeking || seekAmount != 0)) {
+                  } else if (!inExclusionZone && isMultiTapContinuation && (isDoubleTapSeeking || seekAmount != 0)) {
                     // Continue multi-tap seeking
                     tapCount++
                     wasConsumedByTapGesture = true
@@ -784,12 +802,6 @@ fun GestureHandler(
                     wasConsumedByTapGesture = true
                     pointer.consume()
 
-                    val topExclusionZonePx = max(topGestureDeadZonePx, with(density) { 48.dp.toPx() })
-                    val bottomExclusionZonePx = max(bottomGestureDeadZonePx, with(density) { 48.dp.toPx() })
-                    val inExclusionZone =
-                      downPosition.y < topExclusionZonePx ||
-                        downPosition.y > (size.height - bottomExclusionZonePx)
-
                     pendingTapInExclusionZone = inExclusionZone
 
                     val hasCenterDoubleTap =
@@ -803,7 +815,7 @@ fun GestureHandler(
                     val isLeftImmediate = region == "left" && useSingleTapForLeftRight && !hasLeftDoubleTap
                     val isRightImmediate = region == "right" && useSingleTapForLeftRight && !hasRightDoubleTap
 
-                    if (isCenterImmediate || isLeftImmediate || isRightImmediate) {
+                    if ((inExclusionZone && !anyPanelShown) || isCenterImmediate || isLeftImmediate || isRightImmediate) {
                       executeSingleTapAction(region, inExclusionZone)
                       tapCount = 0
                       lastTapRegion = null
