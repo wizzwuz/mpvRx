@@ -6,11 +6,12 @@ package app.gyrolet.mpvrx.ui.browser.medialibrary
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import app.gyrolet.mpvrx.domain.media.model.Video
+import app.gyrolet.mpvrx.utils.logging.Log
+import app.gyrolet.mpvrx.utils.media.MediaInfoOps
 import app.gyrolet.mpvrx.utils.media.MediaUtils
-import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
 import app.gyrolet.mpvrx.utils.storage.MediaStoreGenerationGuard
+import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
 
 /**
  * Persisted copy of the media library list, so a cold boot can show it immediately.
@@ -28,11 +29,13 @@ import app.gyrolet.mpvrx.utils.storage.MediaStoreGenerationGuard
 internal object MediaLibraryCache {
   private const val TAG = "MediaLibraryCache"
   private const val PREFS = "media_library_cache"
+
   // Rescan snapshots written before the standard MediaStore orientation column was used.
   private const val KEY_VIDEOS = "videos_v3"
   private const val KEY_SCAN_OPTIONS = "scan_options_v3"
   private const val KEY_GENERATION = "generation_v3"
   private const val KEY_METADATA = "metadata_v3"
+  private const val KEY_METADATA_VERSION = "metadata_version"
 
   // Unreadable snapshots from other encodings (v4 was the reverted nullable-rotation format). They
   // would otherwise be parsed into memory with this preferences file on every cold start.
@@ -91,11 +94,14 @@ internal object MediaLibraryCache {
   ) {
     if (observedGeneration == null) return // No safe cold-boot shortcut below API 30.
     runCatching {
-      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      context.applicationContext
+        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit()
         .putString(KEY_VIDEOS, videos.joinToString(RECORD_SEPARATOR) { encode(it) })
         .putString(KEY_SCAN_OPTIONS, scanOptionsKey)
         .putString(KEY_GENERATION, observedGeneration)
         .putBoolean(KEY_METADATA, metadataEnriched)
+        .putInt(KEY_METADATA_VERSION, MediaInfoOps.BASIC_METADATA_VERSION)
         .also { editor -> OBSOLETE_KEYS.forEach(editor::remove) }
         .apply()
     }.onFailure { error ->
@@ -113,6 +119,7 @@ internal object MediaLibraryCache {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       if (prefs.getString(KEY_SCAN_OPTIONS, null) != scanOptionsKey) return null
       if (requireMetadata && !prefs.getBoolean(KEY_METADATA, false)) return null
+      if (requireMetadata && prefs.getInt(KEY_METADATA_VERSION, 0) != MediaInfoOps.BASIC_METADATA_VERSION) return null
       val snapshotGeneration = prefs.getString(KEY_GENERATION, null) ?: return null
       if (!MediaStoreGenerationGuard.isTokenCurrent(context, snapshotGeneration)) return null
       val raw = prefs.getString(KEY_VIDEOS, null) ?: return null
@@ -127,11 +134,14 @@ internal object MediaLibraryCache {
 
   fun clear(context: Context) {
     runCatching {
-      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      context.applicationContext
+        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit()
         .remove(KEY_VIDEOS)
         .remove(KEY_SCAN_OPTIONS)
         .remove(KEY_GENERATION)
         .remove(KEY_METADATA)
+        .remove(KEY_METADATA_VERSION)
         .also { editor -> OBSOLETE_KEYS.forEach(editor::remove) }
         .apply()
     }.onFailure { error ->

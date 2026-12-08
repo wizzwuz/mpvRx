@@ -14,11 +14,12 @@ package app.gyrolet.mpvrx.presentation.components
 import android.annotation.SuppressLint
 import android.content.res.Configuration.ORIENTATION_PORTRAIT
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.AnimationVector
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,9 +28,12 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -39,6 +43,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,10 +53,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
@@ -73,8 +83,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -85,6 +99,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -92,22 +107,22 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
+import app.gyrolet.mpvrx.ui.liquidglass.playerGlassSurface
+import app.gyrolet.mpvrx.ui.liquidglass.playerGlassSurfaceEnabled
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusGroup
+import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
-import androidx.compose.ui.focus.focusProperties
-import app.gyrolet.mpvrx.preferences.AppearancePreferences
-import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
-import app.gyrolet.mpvrx.ui.liquidglass.playerGlassSurface
-import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
-import org.koin.compose.koinInject
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.LocalMotionPolicy
 import app.gyrolet.mpvrx.ui.theme.MotionPolicy
+import app.gyrolet.mpvrx.ui.tv.TvSafeArea
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @SuppressLint("ConfigurationScreenWidthHeight")
@@ -127,11 +142,14 @@ fun PlayerSheet(
   scrimAlpha: Float = 0f,
   dragToDismiss: Boolean = true,
   confirmDismiss: () -> Boolean = { true },
+  leadingIcon: AppIcon? = null,
+  subtitle: String? = null,
+  showDragHandle: Boolean = true,
+  scrollHeaderActions: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val scope = rememberCoroutineScope()
-  val preferences = koinInject<AppearancePreferences>()
-  val liquidGlassEnabled by preferences.liquidGlassEnabled.collectAsState()
+  val liquidGlassEnabled = playerGlassSurfaceEnabled()
   val playerBackdrop = LocalKyantPlayerBackdrop.current
   val isFrosted = useFrostedGlass && liquidGlassEnabled
   // TV/remote: request focus INTO the sheet content when it opens, so the D-pad can navigate/select
@@ -143,15 +161,16 @@ fun PlayerSheet(
   // which is what makes the sheet modal rather than a panel floating over a
   // still-live screen.
   val currentSheetSpec by rememberUpdatedState<FiniteAnimationSpec<Float>>(
-    if (reducedMotion) AppMotion.ReducedAlpha else AppMotion.Spatial.Expressive,
+    if (reducedMotion) AppMotion.ReducedAlpha else AppMotion.noBounce(380f),
   )
-  val sheetAnimationSpec = remember {
-    object : FiniteAnimationSpec<Float> {
-      override fun <Vector : AnimationVector> vectorize(
-        converter: TwoWayConverter<Float, Vector>,
-      ): VectorizedFiniteAnimationSpec<Vector> = currentSheetSpec.vectorize(converter)
+  val sheetAnimationSpec =
+    remember {
+      object : FiniteAnimationSpec<Float> {
+        override fun <Vector : AnimationVector> vectorize(
+          converter: TwoWayConverter<Float, Vector>,
+        ): VectorizedFiniteAnimationSpec<Vector> = currentSheetSpec.vectorize(converter)
+      }
     }
-  }
   val density = LocalDensity.current
   val latestOnDismissRequest by rememberUpdatedState(onDismissRequest)
   val isLandscape = LocalConfiguration.current.orientation != ORIENTATION_PORTRAIT
@@ -268,7 +287,11 @@ fun PlayerSheet(
           enabled = anchoredDraggableState.targetValue == 0,
           onBack = internalOnDismissRequest,
         )
-        CompositionLocalProvider(LocalMotionPolicy provides MotionPolicy(reduceMotion = reducedMotion)) {
+        CompositionLocalProvider(
+          LocalPlayerGlassSurfaceActive provides isFrosted,
+          LocalMotionPolicy provides MotionPolicy(reduceMotion = reducedMotion),
+          androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        ) {
           Column(
             // The keyboard already covers the navigation bar; its padding would push content under the IME.
             modifier =
@@ -279,9 +302,12 @@ fun PlayerSheet(
               },
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            PlayerSheetDragHandle()
+            PlayerSheetDragHandle(visible = showDragHandle)
             PlayerSheetHeader(
               title = title,
+              leadingContent = { SheetHeaderIcon(leadingIcon) },
+              subtitle = subtitle,
+              scrollActions = scrollHeaderActions,
               onDismissRequest = internalOnDismissRequest,
               actions = actions,
             )
@@ -353,12 +379,19 @@ fun PlayerSheet(
 
 @Composable
 fun PlayerSheetDragHandle(
-  onVerticalDrag: ((Boolean) -> Unit)? = null,
+  modifier: Modifier = Modifier,
   visible: Boolean = true,
+  compact: Boolean = false,
 ) {
-  Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+  Box(
+    modifier
+      .fillMaxWidth()
+      .padding(top = if (compact) 8.dp else 12.dp, bottom = if (compact) 6.dp else 12.dp),
+    contentAlignment = Alignment.Center,
+  ) {
     Box(
-      Modifier.size(width = 34.dp, height = 4.dp)
+      Modifier
+        .size(width = 34.dp, height = 4.dp)
         .background(
           if (visible) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f) else Color.Transparent,
           RoundedCornerShape(2.dp),
@@ -368,48 +401,92 @@ fun PlayerSheetDragHandle(
 }
 
 @Composable
+internal fun SheetHeaderIcon(icon: AppIcon?) {
+  if (icon != null) Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun bottomAttachedSheetShape(television: Boolean): Shape {
+  val shape = MaterialTheme.shapes.extraLargeIncreased
+  return if (television) shape else shape.copy(bottomStart = ZeroCornerSize, bottomEnd = ZeroCornerSize)
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 fun PlayerSheetHeader(
   title: String?,
   modifier: Modifier = Modifier,
+  leadingContent: (@Composable () -> Unit)? = null,
+  subtitle: String? = null,
+  titleContent: (@Composable () -> Unit)? = null,
+  scrollActions: Boolean = false,
   onDismissRequest: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
 ) {
-  Row(
-    modifier =
-      modifier
-        .fillMaxWidth()
-        .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    if (!title.isNullOrBlank()) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.weight(1f, fill = false),
-      )
-    } else {
-      Spacer(Modifier.weight(1f))
-    }
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      actions()
-      if (onDismissRequest != null) {
-        IconButton(
-          onClick = onDismissRequest,
-          modifier = Modifier.size(40.dp),
+  Column(modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+      val actionMaxWidth = maxWidth / 2
+      Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        leadingContent?.invoke()
+        if (!title.isNullOrBlank() || titleContent != null || subtitle != null) {
+          val titleWidth = if (scrollActions) Modifier.widthIn(max = 120.dp) else Modifier.weight(1f)
+          Column(titleWidth.padding(vertical = 6.dp)) {
+            if (titleContent != null) {
+              titleContent()
+            } else if (!title.isNullOrBlank()) {
+              Text(
+                text = title,
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if (subtitle != null) {
+              Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        } else {
+          Spacer(Modifier.weight(1f))
+        }
+        Row(
+          modifier =
+            (if (scrollActions) Modifier.weight(1f) else Modifier.widthIn(max = actionMaxWidth))
+              .horizontalScroll(rememberScrollState(), reverseScrolling = true),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(
-            Icons.RoundedFilled.Close,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-          )
+          actions()
+          if (onDismissRequest != null) {
+            IconButton(
+              onClick = onDismissRequest,
+              modifier = Modifier.size(40.dp),
+            ) {
+              Icon(
+                Icons.RoundedFilled.Close,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+              )
+            }
+          }
         }
       }
     }
+    HorizontalDivider(
+      modifier = Modifier.padding(horizontal = 12.dp),
+      color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+    )
   }
 }
 
@@ -418,13 +495,29 @@ fun PlayerSheetSectionHeader(
   title: String,
   modifier: Modifier = Modifier,
 ) {
-  Text(
-    text = title,
-    modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).semantics { heading() },
-    style = MaterialTheme.typography.labelLarge,
-    fontWeight = FontWeight.SemiBold,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-  )
+  Row(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 12.dp)
+        .semantics { heading() },
+    horizontalArrangement =
+      androidx.compose.foundation.layout.Arrangement
+        .spacedBy(10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Surface(
+      modifier = Modifier.size(width = 4.dp, height = 24.dp),
+      shape = MaterialTheme.shapes.extraSmall,
+      color = MaterialTheme.colorScheme.primary,
+      content = {},
+    )
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelLargeEmphasized,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -434,14 +527,32 @@ fun PlayerSheetAction(
   label: String,
   onClick: () -> Unit,
   enabled: Boolean = true,
+  highlighted: Boolean = false,
 ) {
   TooltipBox(
     positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
     tooltip = { PlainTooltip { Text(label) } },
     state = rememberTooltipState(),
   ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
-      Icon(icon, contentDescription = label, modifier = Modifier.size(24.dp))
+    IconButton(
+      onClick = onClick,
+      enabled = enabled,
+      shapes = IconButtonDefaults.shapes(),
+      modifier = Modifier.size(48.dp).tvFocusHighlight(MaterialTheme.shapes.medium),
+    ) {
+      Icon(
+        icon,
+        contentDescription = label,
+        modifier = Modifier.size(22.dp),
+        tint =
+          if (enabled &&
+            highlighted
+          ) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            androidx.compose.material3.LocalContentColor.current
+          },
+      )
     }
   }
 }

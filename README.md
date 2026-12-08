@@ -6,15 +6,17 @@
 </div>
 
 <p align="center">
-  <!-- Proportional widths match visible heights; the spacers balance the Obtainium PNG's built-in padding. -->
+  <!-- Proportional widths account for the badges' built-in padding. -->
+  <a href="https://play.google.com/store/apps/details?id=com.gyrolet.mpvrx"
+  ><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" alt="Get it on Google Play" width="25%" align="middle" /></a>
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22app.gyrolet.mpvrx%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FRiteshp2001%2FmpvRx%22%2C%22author%22%3A%22Riteshp2001%22%2C%22name%22%3A%22mpvRx%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22releaseTitleAsVersion%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22minimumUpdateAgeDays%5C%22%3A%5C%22%5C%22%2C%5C%22appName%5C%22%3A%5C%22%5C%22%2C%5C%22appAuthor%5C%22%3A%5C%22%5C%22%2C%5C%22shizukuPretendToBeGooglePlay%5C%22%3Afalse%2C%5C%22allowInsecure%5C%22%3Afalse%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22%5C%22%2C%5C%22refreshBeforeDownload%5C%22%3Afalse%2C%5C%22includeZips%5C%22%3Afalse%2C%5C%22zippedApkFilterRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22includeTarballs%5C%22%3Afalse%2C%5C%22tarballedApkFilterRegEx%5C%22%3A%5C%22%5C%22%7D%22%2C%22overrideSource%22%3Anull%7D"
-  ><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" width="33%" align="middle" /></a><a
+  ><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" width="25%" align="middle" /></a><a
     href="https://fmhy.net/mobile#android-video-players" target="_blank" rel="noopener noreferrer"
-  ><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/available/fmhy/cozy.svg" alt="FMHY" width="25%" align="middle" /></a><img
+  ><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/available/fmhy/cozy.svg" alt="FMHY" width="19%" align="middle" /></a><img
     src=".github/readme/badge-gap.svg" alt="" width="2.1%" height="1" align="middle"
   /><a
     href="https://kotlinlang.org" target="_blank" rel="noopener noreferrer"
-  ><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/built-with/kotlin/cozy.svg" alt="Built with Kotlin" width="22%" align="middle" /></a><img
+  ><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/built-with/kotlin/cozy.svg" alt="Built with Kotlin" width="17%" align="middle" /></a><img
     src=".github/readme/badge-gap.svg" alt="" width="2.1%" height="1" align="middle"
   />
 </p>
@@ -52,7 +54,7 @@
 
 
 <div align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/jellyfin.jpg" width="32%" alt="mpvRx picture-in-picture mode">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/jellyfin.jpg" width="32%" alt="mpvRx Jellyfin library home">
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/music-player.jpg" width="32%" alt="mpvRx music player">
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/about-screen.jpg" width="32%" alt="mpvRx About screen">
 </div>
@@ -70,10 +72,12 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 |---|---|
 | **25+ Color Themes** | Default, Dynamic (Material You), Catppuccin, Nord, Tokyo Night, Rose Pine, Gruvbox, Dracula, and many more |
 | **AMOLED Pure Black Mode** | Every theme has a dedicated variant with pure black backgrounds |
-| **Player Controls Animation** | 5 animation styles: Default, Elastic Bounce, Cinematic Scale, Slide Up, Minimal Fade |
+| **Player Controls Animation** | Off by default. Choose Slide, Fade, Cinematic, or Bounce. |
+| **Video Opening Animation** | Off by default. Fade, Cinematic letterbox bars, Iris, and Curtain start once the first frame is on screen. |
+| **Navigation & Back Animation** | Expressive by default. Peek and Soft fade are also available for opening screens, tabs, and predictive back gestures. |
 | **Always Dark Mode** | Option to keep player controls in dark theme regardless of app theme |
 | **Themed Player Controls** | Adaptive controls that match your app theme or system accent |
-| **Responsive Sheets & Panels** | Long sheets such as Media Info open just over half-height in portrait and can expand to fill the usable space. Landscape gives long content the full usable height, and tablets get wider sheets. Drag floating panels by their compact headers. |
+| **Responsive Sheets & Panels** | Long sheets such as Media Info open just over half-height in portrait and can expand to fill the usable space. Landscape panels and initial sheets stay within 85% of the usable height; tablets get wider sheets. Drag floating panels by their handle or compact header. Liquid Glass keeps panel rows translucent and honors the backdrop opacity; native HDR uses a translucent fallback without sampling the video. |
 | **Media Format Badges** | Crisp, vector-only badges below the video title show the source or container, resolution, video and audio formats, HDR, bit depth, and channels when known. They follow active tracks and the player theme on phones, tablets, and TV. Toggle them under **Player Layout → Appearance** (**Display Controls** on TV). |
 | **Adaptive Toasts** | Message-sized pills resize smoothly within safe screen bounds and float above browser navigation, selection actions, and the mini player; swipe dismissal remains available |
 | **Material 3 Expressive UI** | Expressive components, spring-based navigation, responsive grids, and polished predictive-back motion |
@@ -106,8 +110,8 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 
 | Feature | Description |
 |---|---|
-| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys) — 83 bundled GLSL shaders |
-| **Four HDR Modes** | BT.2100 PQ (HDR10), BT.2100 HLG, BT.2020 gamut mapping, Linear HDR |
+| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys): Astra tone mapping and Bottosson gamut mapping, with the shader chains of its own profiles |
+| **Five HDR Modes** | Linear Passthrough (hdr-toys HDR output, default), BT.2100 PQ (HDR10), BT.2100 HLG, BT.2020 gamut mapping, Linear HDR |
 | **SDR-to-HDR Boost** | Boost SDR content into HDR range when using Linear HDR pipeline |
 | **GPU Deband** | CPU (gradfun) or GPU deband with configurable iterations, threshold, range, grain |
 | **Smart Render Backend** | Auto-selects between OpenGL/Vulkan and gpu/gpu-next based on device support |
@@ -220,6 +224,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **Dual Browser Modes** | Album View (folder grid) and Tree View (file manager hierarchy) |
 | **Android TV File Picker** | **Open file** browses internal storage and readable USB drives with the D-pad. **Back** goes up one level and returns focus to the folder you left. Select **Search** to filter the current folder. Use **Grant access** if needed, or **System file picker** when your TV has one. |
 | **Folder Pinning** | Pin frequently accessed folders to top |
+| **Folder Emblems** | Common folders (Download, Camera, Movies, Screenshots, WhatsApp, Telegram, Instagram and other apps) show a faint app or category icon on their folder art. Folders with a custom icon keep it. |
 | **Single-Child Auto-Flatten** | Folders with one subfolder auto-flatten for faster browsing |
 | **Auto-Scroll to Last Played** | Opens to the last played video position |
 | **Recursive File/Folder Counts** | Shows total video count, duration, size computed recursively |
@@ -344,8 +349,8 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **Frame Navigation** | Frame-by-frame forward/backward with frame number display |
 | **Sleep Timer** | Built-in with quick presets (15/30/45/60 min) |
 | **Adaptive Background Playback** | Auto-PiP on Home, auto-resume after screen unlock |
-| **Unified Background Playback** | One persistent audio/video switch; Back can return to browser lists without stopping the current media |
-| **Notification Styles** | None, Media, or Progress with Chapters (Android 16+) |
+| **Background Playback** | Music always keeps playing; one switch keeps videos playing after Back, Home, an app switch or screen-off, and a long press on the player button does it once. With auto-PiP on, Back enters picture-in-picture |
+| **Media Notification** | System media controls with artwork and chapter text while playing in the background; no notification permission needed |
 | **Safe Area / Window Offset** | Prevents camera notch overlap |
 | **Display Cutout Mode** | Full-bleed on notch devices |
 | **Remember Brightness** | Persists brightness level set during playback |
@@ -383,14 +388,7 @@ _Just a Pro tip if your battery consumption stays within 200 mAh and belwo 0.9W 
   <a href="https://github.com/Riteshp2001/mpvRx/releases">
     <img src="https://img.shields.io/badge/Download-Stable_Release-blue?style=for-the-badge&logo=github" alt="Stable Release">
   </a>
-  <!-- <a href="https://riteshp2001.github.io/mpvRx/">
-    <img src="https://img.shields.io/badge/Download-Preview_Build-orange?style=for-the-badge&logo=github" alt="Preview Build">
-  </a> -->
 </div>
-
-<!-- <div align="center">
-  <i>Note: Previews may be unstable and are intended for testing purposes only.</i>
-</div> -->
 
 For help, reproducible bug reports, or feature suggestions, start with the [support guide](SUPPORT.md) and [existing issues](https://github.com/Riteshp2001/mpvRx/issues).
 
@@ -473,13 +471,6 @@ Then bump `versionCode` and `versionName` in `app/build.gradle.kts`, create a ta
 ```bash
 git tag -a v1.3.1 -m "Release version 1.3.1"
 git push origin v1.3.1
-```
-
-Preview releases use the same flow with preview tags such as:
-
-```bash
-git tag -a v1.3.1-preview.1 -m "Preview release"
-git push origin v1.3.1-preview.1
 ```
 
 ---
