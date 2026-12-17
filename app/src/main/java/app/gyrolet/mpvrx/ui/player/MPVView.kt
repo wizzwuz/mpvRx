@@ -84,6 +84,10 @@ class MPVView(
 
   var isExiting = false
   private var lastRequestedFrameRate = Float.NaN
+
+  // Some Android 11 OEM builds ship a framework without Surface.setFrameRate; the resulting
+  // NoSuchMethodError is an Error, not an Exception (#1142). Once seen, stop requesting.
+  private var surfaceFrameRateUnsupported = false
   var forceOpenGlFallback = false
 
   // Android may create the Surface while the core is still initializing on IO. Do not let its
@@ -530,7 +534,10 @@ class MPVView(
       )
       PlaybackSession.setOptionString(
         "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(directOutput = false),
+        decoderPreferences.doviProfile7.get().mpvValueFor(
+          directOutput = false,
+          zeroCopyMediaCodec = !mediaCodecEmbed && hwdecMode.split(',').any { it.trim() == "mediacodec" },
+        ),
       )
       // postInitOptions loads the user scripts itself, so they can be unloaded again live.
       PlaybackSession.setOptionString("load-scripts", "no")
@@ -616,7 +623,12 @@ class MPVView(
     PlaybackSession.setOptionString("input-default-bindings", "yes")
     PlaybackSession.setOptionString("screenshot-directory", inputs.screenshotDirectoryPath)
     PlaybackSession.setOptionString("hr-seek", if (inputs.preciseSeek) "yes" else "no")
-    PlaybackSession.setOptionString("hr-seek-framedrop", if (inputs.preciseSeek) "no" else "yes")
+    // Framedrop on in both modes: precise mode was the slow path (every discarded frame fully
+    // decoded + converted), non-precise the fast one. The libmpv hr-seek framedrop margin patch
+    // (mpv_hrseek_framedrop_margin.patch in mpvlibAndroid, all branches) keeps the last second
+    // before the target fully decoded, so with framedrop on, precise seeks stay both fast and
+    // frame-exact instead of landing on a later reference frame.
+    PlaybackSession.setOptionString("hr-seek-framedrop", "yes")
   }
 
   fun applyStartupStatistics() {
@@ -893,6 +905,7 @@ class MPVView(
    */
   internal fun updateFrameRate(fps: Double? = null) {
     if (
+      surfaceFrameRateUnsupported ||
       android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
       isExiting ||
       !surfaceBindingEnabled ||
@@ -931,8 +944,11 @@ class MPVView(
       )
       lastRequestedFrameRate = requested
       Log.d(TAG, "Requested content frame rate ${"%.3f".format(requested)} Hz")
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to set frame rate on surface", e)
+    } catch (e: Throwable) {
+      // NoSuchMethodError on frameworks missing setFrameRate escapes catch(Exception) (#1142):
+      // disable surface frame-rate requests instead of crashing or retrying on every call.
+      surfaceFrameRateUnsupported = true
+      Log.e(TAG, "Surface.setFrameRate unavailable; disabling surface frame-rate requests", e)
     }
   }
 
@@ -1199,7 +1215,6 @@ class MPVView(
         selectRuntimeStableAnime4K(
           mode = mode,
           quality = decoderPreferences.anime4kQuality.get(),
-          context = context,
           enableIn4k = decoderPreferences.anime4kIn4k.get(),
         )
       selection.reason?.let { reason ->

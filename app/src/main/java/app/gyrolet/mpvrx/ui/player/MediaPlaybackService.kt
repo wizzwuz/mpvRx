@@ -22,6 +22,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -34,14 +36,17 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.media.MediaBrowserServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
@@ -59,12 +64,16 @@ import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.GesturePreferences
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
+import app.gyrolet.mpvrx.preferences.NotificationButton
+import app.gyrolet.mpvrx.preferences.NotificationButtonProfile
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
+import app.gyrolet.mpvrx.preferences.notificationSeekStep
 import app.gyrolet.mpvrx.repository.lyrics.LyricsRepository
 import app.gyrolet.mpvrx.ui.components.AppToast
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.floating.FloatingLyricsController
+import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
 import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.PlaybackStateEvents
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
@@ -89,13 +98,14 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Background playback service for mpv, modelled on mpv-android's BackgroundPlaybackService. While
@@ -117,6 +127,10 @@ class MediaPlaybackService :
 
     // mpv-android's minimum-importance background playback channel.
     private const val NOTIFICATION_CHANNEL_ID = "mpvrx_background_playback"
+
+    // The silent notification for media whose notification is off. Unlike a MediaStyle one tied to
+    // a session, which Android shows even from a blocked channel, the user can turn it off.
+    private const val QUIET_NOTIFICATION_CHANNEL_ID = "mpvrx_quiet_playback"
     private val LEGACY_NOTIFICATION_CHANNEL_IDS = listOf("mpvrx_media_playback", "mpvrx_playback_channel")
     private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 5000L
     private const val MEDIA_SESSION_UPDATE_INTERVAL_MS = 1000L
@@ -125,11 +139,35 @@ class MediaPlaybackService :
     private const val POSITION_JUMP_PUBLISH_INTERVAL_MS = 500L
     private const val MEDIA_SESSION_DRIFT_TOLERANCE_SECONDS = 2.0
     private const val MAX_MEDIA_SESSION_QUEUE_ITEMS = 200
+
+    // MediaMetadata.Builder scales a DISPLAY_ICON over this size itself; keep owned artwork at
+    // or under it so that framework scale (which aborts in HWUI on a bad bitmap) never runs.
+    private const val NOTIFICATION_ARTWORK_MAX_PX = 512
     private const val VIDEO_CONTENT_INTENT_REQUEST_CODE = 1100
     private const val AUDIO_CONTENT_INTENT_REQUEST_CODE = 1101
     private const val CLOSE_ACTION_REQUEST_CODE = 1004
     private const val PLAYBACK_MODE_ACTION_REQUEST_CODE = 1005
+
+    // Side buttons other than Close and the playback mode add their NotificationButton ordinal.
+    private const val SIDE_BUTTON_REQUEST_CODE = 1010
     private const val ACTION_NOTIFICATION_PLAYBACK_MODE = "app.gyrolet.mpvrx.action.NOTIFICATION_PLAYBACK_MODE"
+    private const val ACTION_NOTIFICATION_REWIND = "app.gyrolet.mpvrx.action.NOTIFICATION_REWIND"
+    private const val ACTION_NOTIFICATION_FORWARD = "app.gyrolet.mpvrx.action.NOTIFICATION_FORWARD"
+    private const val ACTION_NOTIFICATION_PREVIOUS_CHAPTER = "app.gyrolet.mpvrx.action.NOTIFICATION_PREVIOUS_CHAPTER"
+    private const val ACTION_NOTIFICATION_NEXT_CHAPTER = "app.gyrolet.mpvrx.action.NOTIFICATION_NEXT_CHAPTER"
+    private const val ACTION_NOTIFICATION_SPEED = "app.gyrolet.mpvrx.action.NOTIFICATION_SPEED"
+
+    // Only the notification sends these; none of them may promote the service or take audio focus.
+    private val NOTIFICATION_ONLY_ACTIONS =
+      setOf(
+        ACTION_NOTIFICATION_PLAYBACK_MODE,
+        ACTION_NOTIFICATION_REWIND,
+        ACTION_NOTIFICATION_FORWARD,
+        ACTION_NOTIFICATION_PREVIOUS_CHAPTER,
+        ACTION_NOTIFICATION_NEXT_CHAPTER,
+        ACTION_NOTIFICATION_SPEED,
+      )
+    private val NO_SIDE_BUTTONS = NotificationSideButtons(left = null, right = null)
     const val ACTION_OPEN_PLAYER = "app.gyrolet.mpvrx.action.OPEN_PLAYER_FROM_NOTIFICATION"
     const val ACTION_NOTIFICATION_PREVIOUS = "app.gyrolet.mpvrx.action.NOTIFICATION_PREVIOUS"
     const val ACTION_NOTIFICATION_PLAY_PAUSE = "app.gyrolet.mpvrx.action.NOTIFICATION_PLAY_PAUSE"
@@ -238,6 +276,10 @@ class MediaPlaybackService :
 
     internal fun takeAudioOwnershipForDetachedPlayback(): Boolean = activeInstance?.takeAudioOwnership() == true
 
+    /** Whether the favorite of [item] is a music one, as the notification's heart files it. */
+    internal fun favoritePlaysAsAudio(item: PlaybackItem): Boolean =
+      activeInstance?.let { service -> service.resolveNotificationIsAudio(item, service.notificationIsAudio) } == true
+
     /** A play action by the user: takes focus back even from an app that only borrowed it. */
     internal fun reclaimAudioFocusForPlay(): Boolean = activeInstance?.takeAudioOwnership(reclaim = true) == true
 
@@ -250,6 +292,8 @@ class MediaPlaybackService :
     }
 
     internal fun playQueueItemFromApp(index: Int): Boolean = activeInstance?.playQueueItemFromSession(index) == true
+
+    internal fun removeQueueItemFromApp(index: Int): Boolean = activeInstance?.removeQueueItemFromSession(index) == true
 
     internal fun setExternalDisplayActive(active: Boolean) {
       activeInstance?.updateExternalDisplayWakeLock(active)
@@ -296,7 +340,7 @@ class MediaPlaybackService :
       }
     }
 
-    private fun createNotificationChannel(context: Context) {
+    private fun createNotificationChannels(context: Context) {
       val manager = context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
       LEGACY_NOTIFICATION_CHANNEL_IDS.forEach { id ->
         runCatching { manager.deleteNotificationChannel(id) }
@@ -314,7 +358,34 @@ class MediaPlaybackService :
           enableVibration(false)
           setSound(null, null)
         }
-      manager.createNotificationChannel(channel)
+      val quietChannel =
+        NotificationChannel(
+          QUIET_NOTIFICATION_CHANNEL_ID,
+          context.getString(R.string.notification_quiet_channel_name),
+          NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+          description = context.getString(R.string.notification_quiet_channel_description)
+          setShowBadge(false)
+          enableLights(false)
+          enableVibration(false)
+          setSound(null, null)
+          lockscreenVisibility = Notification.VISIBILITY_SECRET
+        }
+      manager.createNotificationChannels(listOf(channel, quietChannel))
+    }
+
+    /** Android's settings for the silent notification, the only place it can be turned off. */
+    internal fun openQuietNotificationSettings(context: Context) {
+      createNotificationChannels(context)
+      val channelSettings =
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          .putExtra(Settings.EXTRA_CHANNEL_ID, QUIET_NOTIFICATION_CHANNEL_ID)
+      val appSettings =
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+      runCatching { context.startActivity(channelSettings) }
+        .recoverCatching { context.startActivity(appSettings) }
+        .onFailure { error -> Log.w(TAG, "Could not open the notification settings", error) }
     }
   }
 
@@ -325,13 +396,24 @@ class MediaPlaybackService :
   private val browserPreferences: BrowserPreferences by inject()
   private val thumbnailRepository: ThumbnailRepository by inject()
   private val gesturePreferences: GesturePreferences by inject()
-  private val playlistRepository: PlaylistRepository by inject()
   private val playbackStateRepository: PlaybackStateRepository by inject()
+  private val playlistRepository: PlaylistRepository by inject()
   private val torrentStreamingEngine: TorrentStreamingEngine by inject()
   private val subtitlesPreferences: SubtitlesPreferences by inject()
   private val lyricsRepository: LyricsRepository by inject()
   private val lyricsTranslationService: LyricsTranslationService by inject()
   private var floatingLyrics: FloatingLyricsController? = null
+  private val notificationFallbackArtwork by lazy {
+    Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).also { bitmap ->
+      val canvas = Canvas(bitmap)
+      // Some notification shades draw light controls but need artwork to pick a dark background.
+      canvas.drawColor(Color.rgb(39, 31, 55))
+      checkNotNull(ContextCompat.getDrawable(this, R.drawable.ic_launcher_monochrome)).apply {
+        setBounds(24, 24, 104, 104)
+        draw(canvas)
+      }
+    }
+  }
 
   // Audio decision for loads this service drives on its own (detached playback), using the
   // same TrackSelector rules as the Activity path.
@@ -355,9 +437,20 @@ class MediaPlaybackService :
   private var activeQueueItemId: Long = MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
   private var publishedQueueIndexes: Map<Long, Int> = emptyMap()
 
-  // Playlist state — mirrored from PlayerActivity so the notification intent can restore it
-  private var notificationIsAudio: Boolean = false
-  private var audioPresentationItemId: String? = null
+  // Playlist state — mirrored from PlayerActivity so the notification intent can restore it. Kept in
+  // a flow so the notification's favorite follows a change of how the same item plays.
+  private data class AudioPresentation(
+    val isAudio: Boolean = false,
+    val itemId: String? = null,
+  )
+
+  private val audioPresentation = MutableStateFlow(AudioPresentation())
+  private var notificationIsAudio: Boolean
+    get() = audioPresentation.value.isAudio
+    set(value) = audioPresentation.update { it.copy(isAudio = value) }
+  private var audioPresentationItemId: String?
+    get() = audioPresentation.value.itemId
+    set(value) = audioPresentation.update { it.copy(itemId = value) }
 
   @Volatile
   private var lastSessionUpdateTime = 0L
@@ -380,23 +473,13 @@ class MediaPlaybackService :
 
   // Transport actions never change; creating a PendingIntent is a binder call per notification.
   private val transportIntents = java.util.concurrent.ConcurrentHashMap<String, PendingIntent>()
-  private val closePlaybackAction by lazy {
-    PlaybackStateCompat.CustomAction
-      .Builder(ACTION_NOTIFICATION_STOP, getString(R.string.notification_close), Icons.Platform.Close)
-      .build()
-  }
-  private val queueModeActions by lazy {
-    QueuePlaybackMode.entries.associateWith { mode ->
-      val (icon, label) =
-        when (mode) {
-          QueuePlaybackMode.OFF -> Icons.Platform.Repeat to R.string.notification_repeat_off
-          QueuePlaybackMode.REPEAT_ALL -> Icons.Platform.RepeatOn to R.string.notification_repeat_all
-          QueuePlaybackMode.REPEAT_ONE -> Icons.Platform.RepeatOne to R.string.notification_repeat_one
-          QueuePlaybackMode.SHUFFLE -> Icons.Platform.ShuffleOn to R.string.btn_label_shuffle
-        }
-      PlaybackStateCompat.CustomAction.Builder(ACTION_NOTIFICATION_PLAYBACK_MODE, getString(label), icon).build()
-    }
-  }
+
+  // What the side buttons need beyond the session: chapter counts and the current item's favorite
+  // state keyed by its stable id.
+  private var nativeChapterCount = 0
+  private var audiobookChapterCount = 0
+  private var favoriteMedia: Pair<String, Boolean>? = null
+  private var publishedSideButtons: NotificationSideButtons? = null
   private var previousSlotReserved: Boolean? = null
 
   // Timeline state published through the MediaSession.
@@ -463,6 +546,9 @@ class MediaPlaybackService :
       updatePlaybackWakeLock()
       publishForegroundActive()
     }
+
+  // The foreground notification is the silent one. It never changes, so it is posted only once.
+  private var quietNotificationPosted = false
   private val audioFocusChangeListener =
     AudioManager.OnAudioFocusChangeListener { change ->
       if (mpvAccessReleased || handingBackToActivity || audioPreferences.ignoreAudioFocus.get()) {
@@ -579,7 +665,7 @@ class MediaPlaybackService :
 
     // The channel must exist before startForeground(). The session lives as long as this service,
     // bound by the player on screen and started when playback goes on off screen.
-    createNotificationChannel(this)
+    createNotificationChannels(this)
     setupMediaSession()
     startPlaybackObservers()
     publishSession()
@@ -746,6 +832,34 @@ class MediaPlaybackService :
     }
 
     serviceScope.launch {
+      notificationButtonSettings().collect { updateMediaSessionPlaybackState() }
+    }
+
+    serviceScope.launch {
+      playerPreferences.playbackNotificationMode
+        .changes()
+        .distinctUntilChanged()
+        .collect { updateNotification() }
+    }
+
+    serviceScope.launch {
+      AudiobookPlayback.chapters
+        .map { it.size }
+        .distinctUntilChanged()
+        .collect { count ->
+          audiobookChapterCount = count
+          updateMediaSessionPlaybackState()
+        }
+    }
+
+    serviceScope.launch {
+      observeSideButtonFavorite().collect { favorite ->
+        favoriteMedia = favorite
+        updateMediaSessionPlaybackState()
+      }
+    }
+
+    serviceScope.launch {
       // Detached loads (queue playback with no foreground Activity) have no Activity
       // restore path: without this collector nothing would re-add the file's external
       // audio, restore its saved manual selection, or correct mpv's automatic pick.
@@ -765,6 +879,7 @@ class MediaPlaybackService :
           serviceScope.launch(Dispatchers.IO) {
             restoreDetachedAudioSelection(item.stableId, generation)
           }
+        serviceScope.launch(Dispatchers.IO) { saveDetachedRecentlyPlayed(item) }
       }
     }
 
@@ -796,6 +911,7 @@ class MediaPlaybackService :
       PlaybackSession.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
       PlaybackSession.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
       PlaybackSession.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+      PlaybackSession.observeProperty("chapters", MPVLib.MpvFormat.MPV_FORMAT_INT64)
       mpvObserverRegistered = true
       Log.d(TAG, "MPV observer registered")
     } catch (e: Exception) {
@@ -834,16 +950,15 @@ class MediaPlaybackService :
     setupMediaSession()
     // A new player can start this instance right after a closing player released it.
     if (mpvAccessReleased && PlaybackSession.state.value.currentItem != null) rearmAfterMpvRelease()
-    // Neither control should promote the service or reclaim audio focus.
-    when (intent?.action) {
-      ACTION_NOTIFICATION_STOP -> {
-        closeFromMediaControls()
-        return START_NOT_STICKY
-      }
-      ACTION_NOTIFICATION_PLAYBACK_MODE -> {
-        if (foregroundReady) cycleNotificationPlaybackMode() else stopSelf(startId)
-        return START_NOT_STICKY
-      }
+    // Notification-only controls never promote the service or reclaim audio focus.
+    val action = intent?.action
+    if (action == ACTION_NOTIFICATION_STOP) {
+      closeFromMediaControls()
+      return START_NOT_STICKY
+    }
+    if (action != null && isNotificationOnlyAction(action)) {
+      if (foregroundReady) handleSideButton(action) else stopSelf(startId)
+      return START_NOT_STICKY
     }
     startPlaybackObservers()
     intent?.let(::applyStartExtras)
@@ -882,12 +997,12 @@ class MediaPlaybackService :
   /** Widget, notification and mini player buttons arrive as start intents with an action. */
   private fun dispatchStartAction(intent: Intent) {
     when (intent.action) {
-      ACTION_NOTIFICATION_PREVIOUS -> playPreviousFromSession()
-      ACTION_NOTIFICATION_PLAY_PAUSE -> togglePlaybackFromNotification()
-      ACTION_NOTIFICATION_NEXT -> playNextFromSession()
+      ACTION_NOTIFICATION_PREVIOUS -> handleMediaSkipAction(next = false)
+      ACTION_NOTIFICATION_PLAY_PAUSE -> handleMediaPlayAction()
+      ACTION_NOTIFICATION_NEXT -> handleMediaSkipAction(next = true)
       ACTION_NOTIFICATION_SHUFFLE -> {
         if (canHandleTransportAction()) {
-          PlaybackSession.setShuffleEnabled(!PlaybackSession.queue.value.shuffleEnabled)
+          setShuffleFromControls(!PlaybackSession.queue.value.shuffleEnabled)
           refreshTransportControls()
         }
       }
@@ -961,20 +1076,27 @@ class MediaPlaybackService :
   }
 
   @SuppressLint("ForegroundServiceType")
-  private fun startForegroundNotification(): Boolean =
-    try {
+  private fun startForegroundNotification(): Boolean {
+    val showsMedia = showsMediaNotification()
+    // Already in the foreground under the silent notification. Posting it again would bring back
+    // one the user swiped away.
+    if (foregroundReady && quietNotificationPosted && !showsMedia) return true
+    return try {
       val type =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
           ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         } else {
           0
         }
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+      val notification = if (showsMedia) buildMediaNotification() else buildQuietNotification()
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      quietNotificationPosted = !showsMedia
       true
     } catch (error: Exception) {
       Log.e(TAG, "Error starting foreground service", error)
       false
     }
+  }
 
   /**
    * mpv-android's stopService(): the notification goes and the start ends. A service the player
@@ -986,6 +1108,7 @@ class MediaPlaybackService :
   ) {
     if (foregroundReady) Log.d(TAG, "Media notification removed: $reason")
     foregroundReady = false
+    quietNotificationPosted = false
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
       .onFailure { error -> Log.e(TAG, "Error stopping foreground notification", error) }
     runCatching { (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID) }
@@ -1048,16 +1171,34 @@ class MediaPlaybackService :
     if (source == null && thumbnail == null) return false
     if (source != null && source === lastThumbnailSource?.get() && thumbnail?.isRecycled == false) return false
     val ownedCopy =
-      source?.let { bitmap ->
-        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+      source?.takeUnless { it.isRecycled }?.let { bitmap ->
+        runCatching { ownedNotificationArtwork(bitmap) }.getOrNull()
       }
     val previous = thumbnail
     lastThumbnailSource = source?.let(::WeakReference)
     thumbnail = ownedCopy
-    // Notifications are rebuilt from current state on every post, so a recycled bitmap is never
-    // parcelled again.
-    previous?.takeIf { it !== ownedCopy && !it.isRecycled }?.recycle()
+    // Never recycle the previous artwork: the MediaSession keeps the last metadata bundle and may
+    // be parcelling it on another thread (mpv END_FILE calls this off the main thread). Pixels live
+    // on the Java heap since API 26, so dropping the reference is enough.
     return previous !== ownedCopy
+  }
+
+  /**
+   * A private copy of shared artwork, bounded to what media notifications need. The copy detaches
+   * it from thumbnail caches that own (and may recycle) their instances, and the size bound keeps
+   * MediaMetadata.Builder from scaling the display icon itself: that framework scale draws the
+   * bitmap through HWUI, where a recycled or hardware bitmap aborts the process (toBitmap)
+   * instead of throwing a catchable exception.
+   */
+  private fun ownedNotificationArtwork(source: Bitmap): Bitmap? {
+    val maxDimension = maxOf(source.width, source.height)
+    if (maxDimension > NOTIFICATION_ARTWORK_MAX_PX) {
+      val scale = NOTIFICATION_ARTWORK_MAX_PX.toFloat() / maxDimension
+      val scaledWidth = (source.width * scale).roundToInt().coerceAtLeast(1)
+      val scaledHeight = (source.height * scale).roundToInt().coerceAtLeast(1)
+      return Bitmap.createScaledBitmap(source, scaledWidth, scaledHeight, true)
+    }
+    return source.copy(Bitmap.Config.ARGB_8888, false)
   }
 
   fun setPlaylistInfo(isAudio: Boolean) {
@@ -1164,13 +1305,58 @@ class MediaPlaybackService :
     return true
   }
 
-  private fun handleMediaPlayAction(shouldPlay: Boolean) {
-    when (gesturePreferences.mediaPlayGesture.get()) {
-      SingleActionGesture.PlayPause -> {
-        if (shouldPlay && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership(reclaim = true)) return
-        PlaybackSession.setPropertyBoolean("pause", !shouldPlay)
-        refreshTransportControls()
+  /**
+   * Removes a queue row for the in-app host and, when the playing row itself goes away, loads the
+   * item the queue promotes so mpv does not keep playing a file that is no longer queued.
+   */
+  private fun removeQueueItemFromSession(index: Int): Boolean {
+    if (!canHandleTransportAction()) return false
+    val queue = PlaybackSession.queue.value
+    if (index !in queue.items.indices) return false
+    val removedPlaylistItemId = queue.items[index].playlistItemId
+    val removingCurrent = index == queue.currentIndex
+    schedulePlaybackStateSave(force = true)
+    if (!PlaybackSession.removeQueueItem(index)) {
+      refreshTransportControls()
+      return false
+    }
+    // A queue opened from a saved playlist keeps that playlist in sync with the rows on screen.
+    if (removedPlaylistItemId != null) {
+      serviceScope.launch(Dispatchers.IO) {
+        runCatching { playlistRepository.removeItemFromPlaylistById(removedPlaylistItemId) }
+          .onFailure { error -> Log.e(TAG, "Failed to remove queue row from its playlist", error) }
       }
+    }
+    val updated = PlaybackSession.queue.value
+    when {
+      updated.items.isEmpty() -> stopPlaybackAndService()
+      removingCurrent -> {
+        val item = PlaybackSession.playQueueItem(updated.currentIndex)
+        if (item == null) stopPlaybackAndService() else applySessionItem(item)
+      }
+      else -> refreshTransportControls()
+    }
+    return true
+  }
+
+  private fun handleMediaSkipAction(next: Boolean) {
+    if (!canHandleTransportAction()) return
+    val gesture = if (next) gesturePreferences.mediaNextGesture else gesturePreferences.mediaPreviousGesture
+    when (gesture.get()) {
+      SingleActionGesture.Seek -> if (next) playNextFromSession() else playPreviousFromSession()
+      SingleActionGesture.PlayPause -> setMediaPlayback()
+      SingleActionGesture.Custom -> {
+        val key = if (next) CustomKeyCodes.MediaNext else CustomKeyCodes.MediaPrevious
+        PlaybackSession.command("keypress", key.keyCode)
+      }
+      SingleActionGesture.None -> Unit
+    }
+  }
+
+  private fun handleMediaPlayAction(shouldPlay: Boolean? = null) {
+    if (!canHandleTransportAction()) return
+    when (gesturePreferences.mediaPlayGesture.get()) {
+      SingleActionGesture.PlayPause -> setMediaPlayback(shouldPlay)
       SingleActionGesture.Custom -> PlaybackSession.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
       SingleActionGesture.Seek,
       SingleActionGesture.None,
@@ -1210,22 +1396,16 @@ class MediaPlaybackService :
     loadSessionArtwork(item)
   }
 
-  /** The home-screen widget's favorite toggle. */
+  /** The favorite toggle of the home-screen widget and the notification, the same as the music player's heart. */
   private fun toggleCurrentItemFavorite() {
     if (favoriteActionJob?.isActive == true) return
     val item = PlaybackSession.queue.value.currentItem ?: return
-    val favoritePath = item.originalUri.ifBlank { item.playableUri }
-    val favoriteName = item.title?.takeIf { it.isNotBlank() } ?: mediaTitle
-    val isAudio = resolveNotificationIsAudio(item, notificationIsAudio)
+    val title = item.title?.takeIf { it.isNotBlank() } ?: mediaTitle
+    val playsAsAudio = resolveNotificationIsAudio(item, notificationIsAudio)
     favoriteActionJob =
       serviceScope.launch {
-        runCatching {
-          withContext(Dispatchers.IO) {
-            playlistRepository.toggleFavorite(favoritePath, favoriteName, isAudio)
-          }
-        }.onFailure { error ->
-          Log.e(TAG, "Failed to toggle favorite from notification", error)
-        }
+        runCatching { PlaybackFavorites.toggle(this@MediaPlaybackService, item, title, playsAsAudio) }
+          .onFailure { error -> Log.e(TAG, "Failed to toggle favorite from notification", error) }
       }
   }
 
@@ -1273,11 +1453,8 @@ class MediaPlaybackService :
     if (previous == null || queueState.items != previous.items || queueState.currentIndex != previous.currentIndex) {
       publishMediaSessionQueue(queueState)
     }
-    if (queueState.shuffleEnabled != previous?.shuffleEnabled) {
-      mediaSession.setShuffleMode(
-        if (queueState.shuffleEnabled) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE,
-      )
-    }
+    if (queueState.shuffleEnabled != previous?.shuffleEnabled) publishShuffleMode(queueState.shuffleEnabled)
+    if (queueState.repeatMode != previous?.repeatMode) publishRepeatMode(queueState.repeatMode)
 
     val currentItem = queueState.currentItem
     val currentTitle =
@@ -1357,11 +1534,10 @@ class MediaPlaybackService :
     MediaPlayerWidget.requestUpdate(this)
   }
 
-  private fun togglePlaybackFromNotification() {
-    if (!canHandleTransportAction()) return
-    val shouldPlay = PlaybackSession.getPropertyBoolean("pause") != false
-    if (shouldPlay && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership(reclaim = true)) return
-    paused = !shouldPlay
+  private fun setMediaPlayback(shouldPlay: Boolean? = null) {
+    val play = shouldPlay ?: (PlaybackSession.getPropertyBoolean("pause") != false)
+    if (play && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership(reclaim = true)) return
+    paused = !play
     PlaybackSession.setPropertyBoolean("pause", paused)
     refreshTransportControls()
   }
@@ -1381,12 +1557,138 @@ class MediaPlaybackService :
   }
 
   private fun cycleNotificationPlaybackMode() {
-    if (!canHandleTransportAction() || !hasSessionMedia() || !showsQueueMode(PlaybackSession.queue.value.currentItem)) {
-      return
-    }
+    val item = PlaybackSession.queue.value.currentItem
+    if (!canHandleTransportAction() || !hasSessionMedia() || item == null || item.audiobook != null) return
     val next = PlaybackSession.cycleQueuePlaybackMode() ?: return
     playerPreferences.repeatMode.set(next.repeatMode)
+    val kind = item.declaredMediaKind()
+    when (kind) {
+      DeclaredPlaybackMediaKind.AUDIO -> {
+        playerPreferences.audioRepeatMode.set(next.repeatMode)
+        playerPreferences.audioShuffleEnabled.set(next.shuffleEnabled)
+      }
+      DeclaredPlaybackMediaKind.VIDEO -> {
+        playerPreferences.videoRepeatMode.set(next.repeatMode)
+        playerPreferences.videoShuffleEnabled.set(next.shuffleEnabled)
+      }
+      else -> Unit
+    }
     playerPreferences.shuffleEnabled.set(next.shuffleEnabled)
+  }
+
+  /** Saved like the player's shuffle button, which a player opened next applies again. Only a playlist shuffles. */
+  private fun setShuffleFromControls(enabled: Boolean) {
+    val queue = PlaybackSession.queue.value
+    if (queue.currentItem?.audiobook != null || (enabled && !queue.isExplicitQueue)) {
+      // Tell the controller that asked that nothing changed.
+      publishShuffleMode(queue.shuffleEnabled)
+      return
+    }
+    PlaybackSession.setShuffleEnabled(enabled)
+    val kind = queue.currentItem?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN
+    when (kind) {
+      DeclaredPlaybackMediaKind.AUDIO -> playerPreferences.audioShuffleEnabled.set(enabled)
+      DeclaredPlaybackMediaKind.VIDEO -> playerPreferences.videoShuffleEnabled.set(enabled)
+      else -> Unit
+    }
+    // The legacy flag keeps the last effective choice for the next launch's initial queue state.
+    playerPreferences.shuffleEnabled.set(enabled)
+  }
+
+  /** Repeat as the player's button offers it: repeat all needs a playlist, so one file repeats itself. */
+  private fun setRepeatFromControls(requested: RepeatMode) {
+    val queue = PlaybackSession.queue.value
+    val audiobook = queue.currentItem?.audiobook != null
+    val mode =
+      when {
+        audiobook -> RepeatMode.OFF
+        requested == RepeatMode.ALL && !queue.isExplicitQueue -> RepeatMode.ONE
+        else -> requested
+      }
+    PlaybackSession.setRepeatMode(mode)
+    if (!audiobook) {
+      playerPreferences.repeatMode.set(mode)
+      val kind = queue.currentItem?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN
+      when (kind) {
+        DeclaredPlaybackMediaKind.AUDIO -> playerPreferences.audioRepeatMode.set(mode)
+        DeclaredPlaybackMediaKind.VIDEO -> playerPreferences.videoRepeatMode.set(mode)
+        else -> Unit
+      }
+    }
+    publishRepeatMode(mode)
+  }
+
+  private fun publishShuffleMode(enabled: Boolean) {
+    mediaSession.setShuffleMode(
+      if (enabled) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE,
+    )
+  }
+
+  private fun publishRepeatMode(mode: RepeatMode) {
+    mediaSession.setRepeatMode(
+      when (mode) {
+        RepeatMode.OFF -> PlaybackStateCompat.REPEAT_MODE_NONE
+        RepeatMode.ONE -> PlaybackStateCompat.REPEAT_MODE_ONE
+        RepeatMode.ALL -> PlaybackStateCompat.REPEAT_MODE_ALL
+      },
+    )
+  }
+
+  private fun isNotificationOnlyAction(action: String): Boolean = action in NOTIFICATION_ONLY_ACTIONS
+
+  /** A tap on a side button, from the notification or the system media controls. */
+  private fun handleSideButton(action: String) {
+    when (action) {
+      ACTION_NOTIFICATION_PLAYBACK_MODE -> cycleNotificationPlaybackMode()
+      ACTION_NOTIFICATION_STOP -> closeFromMediaControls()
+      ACTION_NOTIFICATION_FAVORITE -> if (canHandleTransportAction()) toggleCurrentItemFavorite()
+      ACTION_NOTIFICATION_REWIND -> seekFromNotification(-notificationSeekSeconds())
+      ACTION_NOTIFICATION_FORWARD -> seekFromNotification(notificationSeekSeconds())
+      ACTION_NOTIFICATION_PREVIOUS_CHAPTER -> stepChapterFromNotification(-1)
+      ACTION_NOTIFICATION_NEXT_CHAPTER -> stepChapterFromNotification(1)
+      ACTION_NOTIFICATION_SPEED -> cycleNotificationSpeed()
+    }
+  }
+
+  private fun seekFromNotification(offsetSeconds: Int) {
+    val item = PlaybackSession.queue.value.currentItem
+    if (!canHandleTransportAction() || !hasSessionMedia() || item == null) return
+    if (item.audiobook != null) {
+      AudiobookPlayback.seekBy(offsetSeconds)
+    } else if (offsetSeconds > 0 &&
+      mediaDurationSeconds > 0.0 &&
+      currentPositionSeconds + offsetSeconds >= mediaDurationSeconds
+    ) {
+      // As in the player: a skip past the last frame still ends the file.
+      PlaybackSession.command("seek", "100", "absolute-percent+exact")
+    } else {
+      PlaybackSession.command("seek", offsetSeconds.toString(), "relative")
+    }
+  }
+
+  private fun stepChapterFromNotification(direction: Int) {
+    val item = PlaybackSession.queue.value.currentItem
+    if (!canHandleTransportAction() || !hasSessionMedia() || item == null) return
+    if (item.audiobook != null) {
+      AudiobookPlayback.stepChapter(direction)
+    } else {
+      // mpv returns to the start of the current chapter first, unless it has only just begun.
+      PlaybackSession.command("add", "chapter", direction.toString())
+    }
+  }
+
+  private fun cycleNotificationSpeed() {
+    val item = PlaybackSession.queue.value.currentItem
+    if (!canHandleTransportAction() ||
+      !hasSessionMedia() ||
+      item == null ||
+      MpvConfigOverridePolicy.isOwnedByMpvConf("speed")
+    ) {
+      return
+    }
+    val speed = nextNotificationSpeed(playbackSpeed)
+    // An audiobook keeps its own speed, exactly as when it is changed in the player.
+    if (item.audiobook != null) AudiobookPlayback.setSpeed(speed) else PlaybackSession.setPropertyFloat("speed", speed)
   }
 
   private fun stopPlaybackAndService(
@@ -1455,7 +1757,7 @@ class MediaPlaybackService :
       // still describe the previous position when the EOF property event arrives.
       val duration = PlaybackSession.getPropertyDouble("duration") ?: mediaDurationSeconds
       val position = PlaybackSession.getPropertyDouble("time-pos") ?: currentPositionSeconds
-      if (duration > 0.0 && position < duration - 2.0) return
+      if (!PlaybackSession.isAtFileEnd(duration, position)) return
     }
     handledEofGeneration = expectedGeneration
     if (PlaybackSession.handleSleepTimerEndOfSong(expectedGeneration)) return
@@ -1487,6 +1789,19 @@ class MediaPlaybackService :
       MediaSessionCompat(this, TAG).apply {
         setCallback(
           object : MediaSessionCompat.Callback() {
+            override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
+              val event = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+              when (event?.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                  if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    handleMediaSkipAction(next = event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT)
+                  }
+                  return true
+                }
+                else -> return super.onMediaButtonEvent(mediaButtonEvent)
+              }
+            }
+
             override fun onPlay() {
               if (!canHandleTransportAction()) return
               Log.d(TAG, "onPlay called")
@@ -1516,22 +1831,19 @@ class MediaPlaybackService :
               action: String?,
               extras: Bundle?,
             ) {
-              when (action) {
-                ACTION_NOTIFICATION_PLAYBACK_MODE -> cycleNotificationPlaybackMode()
-                ACTION_NOTIFICATION_STOP -> closeFromMediaControls()
-              }
+              action?.let(::handleSideButton)
             }
 
             override fun onSkipToNext() {
               if (!canHandleTransportAction()) return
               Log.d(TAG, "onSkipToNext called")
-              playNextFromSession()
+              handleMediaSkipAction(next = true)
             }
 
             override fun onSkipToPrevious() {
               if (!canHandleTransportAction()) return
               Log.d(TAG, "onSkipToPrevious called")
-              playPreviousFromSession()
+              handleMediaSkipAction(next = false)
             }
 
             override fun onSkipToQueueItem(id: Long) {
@@ -1554,9 +1866,22 @@ class MediaPlaybackService :
             override fun onSetShuffleMode(shuffleMode: Int) {
               if (!canHandleDetachedTransport()) return
               when (shuffleMode) {
-                PlaybackStateCompat.SHUFFLE_MODE_NONE -> PlaybackSession.setShuffleEnabled(false)
-                PlaybackStateCompat.SHUFFLE_MODE_ALL -> PlaybackSession.setShuffleEnabled(true)
+                PlaybackStateCompat.SHUFFLE_MODE_NONE -> setShuffleFromControls(false)
+                PlaybackStateCompat.SHUFFLE_MODE_ALL, PlaybackStateCompat.SHUFFLE_MODE_GROUP ->
+                  setShuffleFromControls(true)
               }
+            }
+
+            // Watches, cars and Bluetooth players show and change repeat through the session.
+            override fun onSetRepeatMode(repeatMode: Int) {
+              if (!canHandleDetachedTransport()) return
+              setRepeatFromControls(
+                when (repeatMode) {
+                  PlaybackStateCompat.REPEAT_MODE_ONE -> RepeatMode.ONE
+                  PlaybackStateCompat.REPEAT_MODE_ALL, PlaybackStateCompat.REPEAT_MODE_GROUP -> RepeatMode.ALL
+                  else -> RepeatMode.OFF
+                },
+              )
             }
           }.also { sessionCallback = it },
         )
@@ -1565,6 +1890,30 @@ class MediaPlaybackService :
         isActive = false
       }
     sessionToken = mediaSession.sessionToken
+  }
+
+  /**
+   * Queue playback with no player screen (mini player, skips from the notification) never reaches
+   * the Activity's history save, so each new item is recorded here. Local files only: streams and
+   * audiobooks keep their own handling, and nothing inside the app's private storage (the secure
+   * folder) is ever added.
+   */
+  private suspend fun saveDetachedRecentlyPlayed(item: PlaybackItem) {
+    if (item.audiobook != null || item.networkSource != null) return
+    val uri = Uri.parse(item.originalUri)
+    val path =
+      when (uri.scheme) {
+        "file" -> uri.path ?: return
+        "content" -> item.originalUri
+        else -> return
+      }
+    if (uri.scheme == "file" && path.startsWith(filesDir.absolutePath)) return
+    RecentlyPlayedOps.recordBackgroundPlayback(
+      filePath = path,
+      fileName = item.title?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty(),
+      title = item.title,
+      durationMs = (item.durationSeconds ?: 0) * 1000L,
+    )
   }
 
   private fun canHandleDetachedTransport(): Boolean =
@@ -1591,10 +1940,11 @@ class MediaPlaybackService :
           .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration.takeIf { it > 0L } ?: -1L)
 
       // System media controls read METADATA_KEY_ART first, as mpv-android publishes it.
-      thumbnail?.takeUnless { it.isRecycled }?.let {
-        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
-        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
-        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, it)
+      if (mediaIdentifier.isNotBlank()) {
+        val artwork = mediaNotificationArtwork()
+        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
+        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
+        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
       }
       mediaSession.setMetadata(metadataBuilder.build())
       mediaSession.setSessionActivity(buildContentIntent())
@@ -1627,7 +1977,8 @@ class MediaPlaybackService :
           }
         }
       // mpv-android's actions: play, pause and play/pause always, seek with a known length, and
-      // previous and next together once there is more than one item.
+      // previous and next together once there is more than one item. Repeat and shuffle follow the
+      // player's buttons: none for an audiobook, and shuffle only for a playlist.
       var actions =
         PlaybackStateCompat.ACTION_PLAY or
           PlaybackStateCompat.ACTION_PLAY_PAUSE or
@@ -1635,6 +1986,10 @@ class MediaPlaybackService :
       if (duration > 0L) actions = actions or PlaybackStateCompat.ACTION_SEEK_TO
       if (queueState.items.size > 1) {
         actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+      }
+      if (queueState.currentItem != null && queueState.currentItem?.audiobook == null) {
+        actions = actions or PlaybackStateCompat.ACTION_SET_REPEAT_MODE
+        if (queueState.isExplicitQueue) actions = actions or PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE
       }
       val stateSpeed = if (state == PlaybackStateCompat.STATE_PLAYING) playbackSpeed else 0f
       val positionMs = sanitizedPositionMs()
@@ -1650,25 +2005,30 @@ class MediaPlaybackService :
           session.currentItem != null &&
           state != PlaybackStateCompat.STATE_NONE &&
           state != PlaybackStateCompat.STATE_STOPPED
-      val modeAction = if (showCustomActions) queueModeAction(queueState) else null
-      val reservePrevious = modeAction == null
+      val sideButtons = notificationSideButtons(queueState.currentItem ?: session.currentItem)
+      val shownButtons = if (showCustomActions) sideButtons else NO_SIDE_BUTTONS
+      val reservePrevious = shownButtons.left == null
       if (previousSlotReserved != reservePrevious) {
-        // Use the Previous slot when there is no skip action, but never put Close there.
+        // Without skip actions the first custom action takes the Previous slot. A lone right
+        // button, such as Close, must not end up there.
         mediaSession.setExtras(
           Bundle().apply { putBoolean(SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_PREV, reservePrevious) },
         )
         previousSlotReserved = reservePrevious
       }
-      if (showCustomActions) {
-        modeAction?.let(playbackState::addCustomAction)
-        playbackState.addCustomAction(closePlaybackAction)
-      }
+      shownButtons.left?.let { playbackState.addCustomAction(it.toCustomAction()) }
+      shownButtons.right?.let { playbackState.addCustomAction(it.toCustomAction()) }
       mediaSession.setPlaybackState(playbackState.build())
       // mpv-android's PlaybackStateCache: the session is active whenever there is something to play.
       mediaSession.isActive = state != PlaybackStateCompat.STATE_NONE && !mpvAccessReleased
       sessionPositionSeconds = positionMs / 1000.0
       sessionPositionSpeed = stateSpeed
       sessionPositionUpdatedAt = updatedAt
+      // The notification's own actions show the side buttons too (Android 12 and older, some skins).
+      if (sideButtons != publishedSideButtons) {
+        publishedSideButtons = sideButtons
+        updateNotification()
+      }
     } catch (e: Exception) {
       Log.e(TAG, "Error updating MediaSession playback state", e)
     }
@@ -1684,14 +2044,21 @@ class MediaPlaybackService :
     return abs(currentPositionSeconds - extrapolated) > MEDIA_SESSION_DRIFT_TOLERANCE_SECONDS
   }
 
-  /** mpv-android's refreshNotification(): only pause and metadata changes call this. */
-  @SuppressLint("MissingPermission") // MediaStyle + session token is exempt from POST_NOTIFICATIONS.
+  /**
+   * mpv-android's refreshNotification(): only pause and metadata changes call this. MediaStyle with
+   * a session token is exempt from POST_NOTIFICATIONS; without it Android hides the silent one.
+   */
+  @SuppressLint("MissingPermission")
   private fun updateNotification() {
     if (!foregroundReady) return
+    val showsMedia = showsMediaNotification()
+    if (!showsMedia && quietNotificationPosted) return
 
     try {
+      val notification = if (showsMedia) buildMediaNotification() else buildQuietNotification()
       val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-      notificationManager.notify(NOTIFICATION_ID, buildNotification())
+      notificationManager.notify(NOTIFICATION_ID, notification)
+      quietNotificationPosted = !showsMedia
     } catch (e: Exception) {
       Log.e(TAG, "Error updating notification", e)
     }
@@ -1765,9 +2132,6 @@ class MediaPlaybackService :
 
   private fun showsQueueMode(item: PlaybackItem?): Boolean =
     item != null && item.audiobook == null && resolveNotificationIsAudio(item, notificationIsAudio)
-
-  private fun queueModeAction(queue: PlaybackQueueState): PlaybackStateCompat.CustomAction? =
-    if (showsQueueMode(queue.currentItem)) queueModeActions.getValue(queue.playbackMode) else null
 
   private fun buildContentIntent(): PendingIntent {
     val currentItem = PlaybackSession.queue.value.currentItem
@@ -1852,11 +2216,14 @@ class MediaPlaybackService :
       else -> null
     }
 
+  private fun mediaNotificationArtwork(): Bitmap =
+    thumbnail?.takeUnless { it.isRecycled } ?: notificationFallbackArtwork
+
   /**
    * mpv-android's buildNotification(): a public, low-priority, ongoing MediaStyle card tied to the
    * session token. Android 13 and newer use the session's display title and actions instead.
    */
-  private fun buildNotification(): Notification {
+  private fun buildMediaNotification(): Notification {
     val builder =
       NotificationCompat
         .Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -1865,7 +2232,7 @@ class MediaPlaybackService :
         .setContentTitle(notificationTitle(mediaTitle.ifBlank { getString(R.string.player_unknown_video) }))
         .setContentText(formatArtistAlbum())
         .setSmallIcon(R.drawable.ic_launcher_monochrome)
-        .setLargeIcon(thumbnail?.takeUnless { it.isRecycled })
+        .setLargeIcon(mediaNotificationArtwork())
         .setContentIntent(buildContentIntent())
         .setOngoing(true)
 
@@ -1877,45 +2244,236 @@ class MediaPlaybackService :
       }
     val style = MediaStyle().setMediaSession(mediaSession.sessionToken)
     val queue = PlaybackSession.queue.value
-    val modeAction = queueModeAction(queue)
-    modeAction?.let {
-      builder.addAction(notificationAction(it.icon, it.name.toString(), it.action, PLAYBACK_MODE_ACTION_REQUEST_CODE))
-    }
+    val sideButtons =
+      queue.currentItem?.let(::notificationSideButtons) ?: NotificationSideButtons(left = null, right = closeButton())
     val hasSkipActions = queue.items.size > 1
-    if (hasSkipActions) {
-      builder.addAction(notificationAction(Icons.Platform.Previous, "Previous", ACTION_NOTIFICATION_PREVIOUS, 1001))
-      builder.addAction(playPauseAction)
-      builder.addAction(notificationAction(Icons.Platform.Next, "Next", ACTION_NOTIFICATION_NEXT, 1003))
-    } else {
-      builder.addAction(playPauseAction)
-    }
-    builder.addAction(
-      notificationAction(
-        Icons.Platform.Close,
-        getString(R.string.notification_close),
-        ACTION_NOTIFICATION_STOP,
-        CLOSE_ACTION_REQUEST_CODE,
-      ),
-    )
-    when {
-      modeAction != null && hasSkipActions -> style.setShowActionsInCompactView(0, 2, 4)
-      modeAction != null || hasSkipActions -> style.setShowActionsInCompactView(0, 1, 2)
-      else -> style.setShowActionsInCompactView(0, 1)
-    }
+    val actions = mutableListOf<NotificationCompat.Action>()
+
+    fun add(action: NotificationCompat.Action): Int = actions.size.also { actions += action }
+    val leftIndex = sideButtons.left?.let { add(it.toNotificationAction()) }
+    val previousIndex =
+      if (hasSkipActions) {
+        add(notificationAction(Icons.Platform.Previous, "Previous", ACTION_NOTIFICATION_PREVIOUS, 1001))
+      } else {
+        null
+      }
+    val playIndex = add(playPauseAction)
+    val nextIndex =
+      if (hasSkipActions) add(notificationAction(Icons.Platform.Next, "Next", ACTION_NOTIFICATION_NEXT, 1003)) else null
+    val rightIndex = sideButtons.right?.let { add(it.toNotificationAction()) }
+    actions.forEach(builder::addAction)
+    // The compact card fits three: both side buttons around play, else the skip controls.
+    val compactActions =
+      when {
+        leftIndex != null && rightIndex != null -> listOf(leftIndex, playIndex, rightIndex)
+        hasSkipActions -> listOfNotNull(previousIndex, playIndex, nextIndex)
+        else -> listOfNotNull(leftIndex, playIndex, rightIndex)
+      }
+    style.setShowActionsInCompactView(*compactActions.toIntArray())
     return builder.setStyle(style).build()
   }
+
+  /**
+   * Android keeps a notification on every foreground service, so media whose notification is off
+   * plays under this one: silent, secret on the lock screen, without player controls or a media
+   * card, and gone for good once the user turns its channel off.
+   */
+  private fun buildQuietNotification(): Notification =
+    NotificationCompat
+      .Builder(this, QUIET_NOTIFICATION_CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_launcher_monochrome)
+      .setContentTitle(getString(R.string.notification_quiet_title))
+      .setContentIntent(buildContentIntent())
+      .addAction(closeButton().toNotificationAction())
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setSilent(true)
+      .setShowWhen(false)
+      .setLocalOnly(true)
+      .build()
+
+  /** False while the notification is off for what plays. */
+  private fun showsMediaNotification(): Boolean {
+    val item = PlaybackSession.queue.value.currentItem
+    val profile =
+      when {
+        item != null -> notificationProfile(item)
+        notificationIsAudio -> NotificationButtonProfile.Music
+        else -> NotificationButtonProfile.Video
+      }
+    return playerPreferences.playbackNotificationMode.get().shows(profile)
+  }
+
+  // ==================== Notification Side Buttons ====================
+
+  private fun notificationProfile(item: PlaybackItem): NotificationButtonProfile =
+    when {
+      item.audiobook != null -> NotificationButtonProfile.Audiobook
+      resolveNotificationIsAudio(item, notificationIsAudio) -> NotificationButtonProfile.Music
+      else -> NotificationButtonProfile.Video
+    }
+
+  /** The current item's side buttons; one that cannot work for it (no chapters, live stream) stays empty. */
+  private fun notificationSideButtons(item: PlaybackItem?): NotificationSideButtons {
+    if (item == null) return NO_SIDE_BUTTONS
+    val slots = playerPreferences.notificationButtons(notificationProfile(item))
+    return NotificationSideButtons(
+      left = notificationButton(slots.left.get(), item),
+      right = notificationButton(slots.right.get(), item),
+    )
+  }
+
+  private fun notificationButton(
+    button: NotificationButton,
+    item: PlaybackItem,
+  ): MediaNotificationButton? {
+    val requestCode = SIDE_BUTTON_REQUEST_CODE + button.ordinal
+    return when (button) {
+      NotificationButton.None -> null
+      NotificationButton.Close -> closeButton()
+      NotificationButton.RepeatShuffle ->
+        if (item.audiobook == null) queueModeButton(PlaybackSession.queue.value.playbackMode) else null
+      NotificationButton.Favorite -> {
+        val favorite = favoriteMedia?.takeIf { it.first == item.stableId }?.second == true
+        val label = if (favorite) R.string.generic_remove_from_favorites else R.string.notification_add_to_favorites
+        MediaNotificationButton(
+          action = ACTION_NOTIFICATION_FAVORITE,
+          label = getString(label),
+          icon = if (favorite) Icons.Platform.Favorite else Icons.Platform.FavoriteBorder,
+          requestCode = requestCode,
+        )
+      }
+      NotificationButton.Rewind, NotificationButton.Forward -> {
+        val forward = button == NotificationButton.Forward
+        val seconds = notificationSeekSeconds()
+        val duration = resources.getQuantityString(R.plurals.seconds, seconds, seconds)
+        // A live stream has no length to seek in.
+        MediaNotificationButton(
+          action = if (forward) ACTION_NOTIFICATION_FORWARD else ACTION_NOTIFICATION_REWIND,
+          label = getString(if (forward) R.string.player_seek_forward else R.string.player_seek_backward, duration),
+          icon = if (forward) forwardIcon(seconds) else rewindIcon(seconds),
+          requestCode = requestCode,
+        ).takeIf { mediaDurationSeconds > 0.0 }
+      }
+      NotificationButton.PreviousChapter, NotificationButton.NextChapter -> {
+        val next = button == NotificationButton.NextChapter
+        val chapters = if (item.audiobook != null) audiobookChapterCount else nativeChapterCount
+        MediaNotificationButton(
+          action = if (next) ACTION_NOTIFICATION_NEXT_CHAPTER else ACTION_NOTIFICATION_PREVIOUS_CHAPTER,
+          label = getString(if (next) R.string.audiobook_next_chapter else R.string.audiobook_previous_chapter),
+          icon = if (next) Icons.Platform.NextChapter else Icons.Platform.PreviousChapter,
+          requestCode = requestCode,
+        ).takeIf { chapters > 1 }
+      }
+      NotificationButton.Speed ->
+        MediaNotificationButton(
+          action = ACTION_NOTIFICATION_SPEED,
+          label = getString(R.string.notification_button_speed_value, formatNotificationSpeed(playbackSpeed)),
+          icon = speedIcon(playbackSpeed),
+          requestCode = requestCode,
+        ).takeUnless { MpvConfigOverridePolicy.isOwnedByMpvConf("speed") }
+    }
+  }
+
+  private fun closeButton() =
+    MediaNotificationButton(
+      action = ACTION_NOTIFICATION_STOP,
+      label = getString(R.string.notification_close),
+      icon = Icons.Platform.Close,
+      requestCode = CLOSE_ACTION_REQUEST_CODE,
+    )
+
+  private fun notificationSeekSeconds(): Int = notificationSeekStep(playerPreferences.notificationSeekSeconds.get())
+
+  private fun queueModeButton(mode: QueuePlaybackMode): MediaNotificationButton {
+    val (icon, label) =
+      when (mode) {
+        QueuePlaybackMode.OFF -> Icons.Platform.Repeat to R.string.notification_repeat_off
+        QueuePlaybackMode.REPEAT_ALL -> Icons.Platform.RepeatOn to R.string.notification_repeat_all
+        QueuePlaybackMode.REPEAT_ONE -> Icons.Platform.RepeatOne to R.string.notification_repeat_one
+        QueuePlaybackMode.SHUFFLE -> Icons.Platform.ShuffleOn to R.string.btn_label_shuffle
+      }
+    return MediaNotificationButton(
+      action = ACTION_NOTIFICATION_PLAYBACK_MODE,
+      label = getString(label),
+      icon = icon,
+      requestCode = PLAYBACK_MODE_ACTION_REQUEST_CODE,
+    )
+  }
+
+  private fun MediaNotificationButton.toCustomAction(): PlaybackStateCompat.CustomAction =
+    PlaybackStateCompat.CustomAction
+      .Builder(action, label, icon)
+      .build()
+
+  private fun MediaNotificationButton.toNotificationAction(): NotificationCompat.Action =
+    notificationAction(icon, label, action, requestCode)
+
+  private fun showsFavoriteButton(item: PlaybackItem): Boolean {
+    val slots = playerPreferences.notificationButtons(notificationProfile(item))
+    return slots.left.get() == NotificationButton.Favorite ||
+      slots.right.get() == NotificationButton.Favorite
+  }
+
+  /** Emits at once, then whenever a side button choice or the seek step changes. */
+  private fun notificationButtonSettings(): Flow<Unit> =
+    combine<Any, Unit>(
+      NotificationButtonProfile.entries.flatMap { profile ->
+        val slots = playerPreferences.notificationButtons(profile)
+        listOf(slots.left.changes(), slots.right.changes())
+      } + playerPreferences.notificationSeekSeconds.changes(),
+    ) { }
+
+  /**
+   * The current item's favorite, shared with the music player's heart and watched only while one of
+   * its side buttons shows it.
+   */
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun observeSideButtonFavorite(): Flow<Pair<String, Boolean>?> =
+    combine(
+      PlaybackSession.queue.map { it.currentItem }.distinctUntilChanged(),
+      notificationButtonSettings(),
+      audioPresentation,
+    ) { item, _, _ ->
+      item?.takeIf(::showsFavoriteButton)?.let { current ->
+        current to resolveNotificationIsAudio(current, notificationIsAudio)
+      }
+    }.distinctUntilChanged()
+      .flatMapLatest { target ->
+        if (target == null) {
+          flowOf(null)
+        } else {
+          val (item, playsAsAudio) = target
+          PlaybackFavorites
+            .observe(this, item, playsAsAudio)
+            .map { favorite -> item.stableId to favorite }
+        }
+      }.distinctUntilChanged()
 
   // ==================== MPV Event Observers ====================
 
   // A property mpv reports without a value (a tag the next file lacks) clears that field.
   override fun eventProperty(property: String) {
-    if (property == "metadata/by-key/artist" || property == "metadata/by-key/album") eventProperty(property, "")
+    when (property) {
+      "metadata/by-key/artist", "metadata/by-key/album" -> eventProperty(property, "")
+      "chapters" -> eventProperty(property, 0L)
+    }
   }
 
   override fun eventProperty(
     property: String,
     value: Long,
-  ) {}
+  ) {
+    if (property == "chapters") {
+      serviceScope.launch {
+        val count = value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        if (nativeChapterCount == count) return@launch
+        nativeChapterCount = count
+        updateMediaSessionPlaybackState()
+      }
+    }
+  }
 
   override fun eventProperty(
     property: String,
@@ -2217,6 +2775,7 @@ class MediaPlaybackService :
     if (identifier.isBlank()) return null
 
     return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item ->
+      val sessionManualSubtitles = captureSessionManualSubtitleSelection(identifier)
       PlaybackStateSnapshot(
         mediaIdentifier = identifier,
         mediaTitle = mediaTitle.ifBlank { identifier },
@@ -2240,6 +2799,8 @@ class MediaPlaybackService :
         subSpeed = readMpvDouble("sub-speed", oldState?.subSpeed ?: DEFAULT_PLAYBACK_STATE_SUB_SPEED),
         aid = readMpvTrackId("aid", oldState?.aid ?: -1),
         sessionManualAudioId = captureSessionManualAudioId(identifier),
+        sessionManualSid = sessionManualSubtitles?.first,
+        sessionManualSecondarySid = sessionManualSubtitles?.second,
         audioDelayMs =
           (
             readMpvDouble(
@@ -2265,6 +2826,19 @@ class MediaPlaybackService :
     val current = readMpvTrackId("aid", -1)
     val currentSelectionId = if (current < 0) 0 else current
     return marked.takeIf { it == currentSelectionId }
+  }
+
+  /**
+   * Subtitle counterpart of [captureSessionManualAudioId]: same rule for the primary and
+   * secondary pair the user picked by hand (readMpvTrackId reports "no" as -1; the manual
+   * convention uses 0 for an off slot).
+   */
+  private fun captureSessionManualSubtitleSelection(identifier: String): Pair<Int, Int>? {
+    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.SUBTITLE_TRACK_SELECTION)) return null
+    val marked = ManualSubtitleSelectionTracker.markedPair(identifier) ?: return null
+    val primary = readMpvTrackId("sid", -1).coerceAtLeast(0)
+    val secondary = readMpvTrackId("secondary-sid", -1).coerceAtLeast(0)
+    return marked.takeIf { it == (primary to secondary) }
   }
 
   private fun readMpvDouble(
@@ -2385,9 +2959,6 @@ class MediaPlaybackService :
         }
       }
 
-      thumbnail?.let {
-        if (!it.isRecycled) it.recycle()
-      }
       thumbnail = null
 
       Log.d(TAG, "Service cleanup completed")
@@ -2413,7 +2984,25 @@ class MediaPlaybackService :
       super.onTaskRemoved(rootIntent)
       return
     }
-    // Clearing mpvRx from Recents ends its background playback, music as well as video.
+    // Clearing mpvRx from Recents ends background video, but music keeps playing like in other
+    // music players unless the user turned that off in Audio settings. The service is
+    // stopWithTask=false, so this callback owns that decision;
+    // audiobooks and anything presented as audio count as music here, matching the isAudio
+    // checks used for the notification and playback-state snapshot.
+    val item = PlaybackSession.state.value.currentItem
+    val isAudio =
+      item != null &&
+        (item.audiobook != null || resolveNotificationIsAudio(item, usesAudioBackgroundPlayback))
+    if (isAudio &&
+      audioPreferences.keepAudioOnTaskRemoved.get() &&
+      ::mediaSession.isInitialized &&
+      !mpvAccessReleased
+    ) {
+      Log.d(TAG, "Task removed - audio playback continues in background")
+      startForegroundNotification()
+      super.onTaskRemoved(rootIntent)
+      return
+    }
     Log.d(TAG, "Task removed - ending playback")
     savePlaybackStateBeforeTaskRemoval()
     if (::mediaSession.isInitialized && !mpvAccessReleased) {

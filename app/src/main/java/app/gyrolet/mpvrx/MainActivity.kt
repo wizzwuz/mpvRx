@@ -17,9 +17,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -31,14 +29,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
@@ -51,11 +51,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +73,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
+import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.GesturePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.Screen
@@ -84,6 +87,7 @@ import app.gyrolet.mpvrx.ui.browser.TvSideNavigationDefaults
 import app.gyrolet.mpvrx.ui.browser.components.MiniPlayer
 import app.gyrolet.mpvrx.ui.browser.recentlyplayed.RecentlyPlayedScreen
 import app.gyrolet.mpvrx.ui.browser.rememberMiniPlayerShape
+import app.gyrolet.mpvrx.ui.browser.states.PlayStoreWelcomeDialog
 import app.gyrolet.mpvrx.ui.player.InAppMusicPlayerSheet
 import app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet
 import app.gyrolet.mpvrx.ui.player.PlayerSheetDestination
@@ -96,6 +100,7 @@ import app.gyrolet.mpvrx.ui.player.playerSheetMiniPlacement
 import app.gyrolet.mpvrx.ui.player.rememberInAppMusicSheetState
 import app.gyrolet.mpvrx.ui.remote.RemotePairingPrompt
 import app.gyrolet.mpvrx.ui.theme.AppMotion
+import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
 import app.gyrolet.mpvrx.ui.theme.AppWallpaperHost
 import app.gyrolet.mpvrx.ui.theme.DarkMode
 import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
@@ -134,6 +139,7 @@ private const val NON_VULKAN_NOTICE_SHOWN = "non_vulkan_notice_shown"
  */
 open class MainActivity : AppCompatActivity() {
   private val appearancePreferences by inject<AppearancePreferences>()
+  private val browserPreferences by inject<BrowserPreferences>()
   private val gesturePreferences by inject<GesturePreferences>()
   private var appliedEdgeToEdgeDarkMode: Boolean? = null
   private var openUpdateSheet by mutableStateOf(false)
@@ -370,16 +376,8 @@ open class MainActivity : AppCompatActivity() {
   private fun applyEdgeToEdge(isDarkMode: Boolean) {
     if (appliedEdgeToEdgeDarkMode == isDarkMode) return
 
-    val synchronizedBarStyle =
-      SystemBarStyle.auto(
-        // Fully transparent so the wallpaper is visible behind the status/navigation bars.
-        lightScrim = android.graphics.Color.TRANSPARENT,
-        darkScrim = android.graphics.Color.TRANSPARENT,
-      ) { isDarkMode }
-    enableEdgeToEdge(
-      statusBarStyle = synchronizedBarStyle,
-      navigationBarStyle = synchronizedBarStyle,
-    )
+    // Fully transparent so the wallpaper is visible behind the status/navigation bars.
+    enableEdgeToEdgeCompat(isDarkMode)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       // In three-button navigation Android applies a contrast scrim behind the
       // system buttons. Gesture navigation remains transparent where supported.
@@ -499,18 +497,28 @@ open class MainActivity : AppCompatActivity() {
         ) {
           val density = LocalDensity.current
           val layoutDirection = LocalLayoutDirection.current
-          val safeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+          val safeInsets =
+            WindowInsets.systemBars
+              .union(WindowInsets.displayCutout)
+              .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
           val leftInset = with(density) { safeInsets.getLeft(density, layoutDirection).toDp() }
           val rightInset = with(density) { safeInsets.getRight(density, layoutDirection).toDp() }
           val isMainScreen = typedBackstack.lastOrNull() == MainScreen
           val isDualPane = isMainScreen && !legacyNavigationBar && NavigationBarState.isDualPaneLayout
           val isNavBarVisible = isMainScreen && NavigationBarState.isNavBarVisible
           val spacing = NavigationBarState.floatingBarSpacing
+          val canPlaceBeside =
+            isNavBarVisible &&
+              !legacyNavigationBar &&
+              !isDualPane &&
+              !DeviceFormFactor.isTelevision(context) &&
+              NavigationBarState.canPlaceMiniPlayerBesideNavigation(maxWidth - leftInset - rightInset)
           val dockedPlayer =
             connectedMiniPlayerNavigation &&
               isNavBarVisible &&
               !legacyNavigationBar &&
               !isDualPane &&
+              !canPlaceBeside &&
               !DeviceFormFactor.isTelevision(context) &&
               NavigationBarState.isMiniPlayerVisible &&
               NavigationBarState.miniPlayerConnectionEnabled
@@ -533,14 +541,15 @@ open class MainActivity : AppCompatActivity() {
             } else {
               maxWidth - dockLeft - NavigationBarState.navbarWidth
             }
-          val besideStartSpacing = (navigationStart + NavigationBarState.navbarWidth + spacing).coerceAtLeast(spacing)
-          val besideNavigation =
-            !dockedPlayer &&
-              isNavBarVisible &&
-              !legacyNavigationBar &&
-              !isDualPane &&
-              NavigationBarState.canPlaceMiniPlayerBesideNavigation(maxWidth - leftInset - rightInset) &&
-              maxWidth - leftInset - rightInset - besideStartSpacing - spacing >= NavigationBarState.miniPlayerMinWidth
+          val targetBesideStartSpacing = spacing + NavigationBarState.navbarWidth + spacing
+          val currentBesideStartSpacing = (navigationStart + NavigationBarState.navbarWidth + spacing).coerceAtLeast(spacing)
+          val besideSlideOffset =
+            if (canPlaceBeside) {
+              (currentBesideStartSpacing - targetBesideStartSpacing).coerceAtLeast(0.dp)
+            } else {
+              0.dp
+            }
+          val besideNavigation = canPlaceBeside
           SideEffect {
             NavigationBarState.isMiniPlayerBesideNavigation = besideNavigation
             NavigationBarState.isMiniPlayerDocked = dockedPlayer
@@ -622,7 +631,7 @@ open class MainActivity : AppCompatActivity() {
             } else {
               leftInset
             }
-          val standaloneStart = startInset + if (besideNavigation) besideStartSpacing else spacing
+          val standaloneStart = startInset + if (besideNavigation) targetBesideStartSpacing else spacing
           val standaloneEnd = endInset + spacing
           val dockEnd = (maxWidth - dockStart - NavigationBarState.navbarWidth).coerceAtLeast(0.dp)
           val startSpacing = standaloneStart * (1f - dockFraction) + dockStart.coerceAtLeast(0.dp) * dockFraction
@@ -652,7 +661,10 @@ open class MainActivity : AppCompatActivity() {
                     safeInsets.only(WindowInsetsSides.Bottom)
                   },
                 ).padding(start = startSpacing, end = endSpacing, bottom = spacing)
-                .offset(y = -miniPlayerLift)
+                .graphicsLayer {
+                  val offsetPx = besideSlideOffset.toPx()
+                  translationX = if (layoutDirection == LayoutDirection.Ltr) offsetPx else -offsetPx
+                }.offset(y = -miniPlayerLift)
             }
 
           Box(
@@ -674,6 +686,15 @@ open class MainActivity : AppCompatActivity() {
             )
           }
           PlayerSheetTransitionOverlay(PlayerSheetDestination.MINI, Modifier.matchParentSize())
+        }
+      }
+
+      if (BuildConfig.IS_PLAY_STORE_BUILD) {
+        val onboardingCompleted by browserPreferences.onboardingCompleted.collectAsState()
+        // Only show the welcome when setup finishes during this navigation session.
+        var showWelcomeAfterSetup by rememberSaveable { mutableStateOf(!onboardingCompleted) }
+        if (onboardingCompleted && showWelcomeAfterSetup && typedBackstack.lastOrNull() == MainScreen) {
+          PlayStoreWelcomeDialog(onDismiss = { showWelcomeAfterSetup = false })
         }
       }
 

@@ -86,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -177,8 +178,10 @@ import app.gyrolet.mpvrx.ui.player.controls.components.MultipleSpeedPlayerUpdate
 import app.gyrolet.mpvrx.ui.player.controls.components.PlaybackFormatBadgeRow
 import app.gyrolet.mpvrx.ui.player.controls.components.ResumeAvailablePlayerUpdate
 import app.gyrolet.mpvrx.ui.player.controls.components.ResumedFromPlayerUpdate
+import app.gyrolet.mpvrx.ui.player.controls.components.ScrollInProgressTracker
 import app.gyrolet.mpvrx.ui.player.controls.components.SeekbarWithTimers
 import app.gyrolet.mpvrx.ui.player.controls.components.TextPlayerUpdate
+import app.gyrolet.mpvrx.ui.player.controls.components.TrackScrollInProgress
 import app.gyrolet.mpvrx.ui.player.controls.components.VolumeSlider
 import app.gyrolet.mpvrx.ui.player.controls.components.asPlayerButtonBackground
 import app.gyrolet.mpvrx.ui.player.controls.components.playerButtonContentColor
@@ -480,7 +483,6 @@ fun PlayerControls(
   val showSystemNavigationBar = navigationBarRequested || WindowInsets.areNavigationBarsVisible
   val showControlsDrawer by playerPreferences.showControlsDrawer.collectAsState()
   val controlsShown by viewModel.controlsShown.collectAsState()
-  val controlsInteractionEpoch by viewModel.controlsInteractionEpoch.collectAsState()
   val tvPlayFocusRequester = rememberTvInitialFocusRequester(enabled = controlsShown)
   val statisticsPage by advancedPreferences.enabledStatisticsPage.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
@@ -503,9 +505,6 @@ fun PlayerControls(
     } else {
       currentQueueItem?.durationSeconds?.takeIf { it > 0 }?.toFloat() ?: 0f
     }
-  val seekState by viewModel.seekState.collectAsState()
-  val brightness by viewModel.currentBrightness.collectAsState()
-  val doubleTapSeekAmount = seekState.amount
   val showDoubleTapOvals by playerPreferences.showDoubleTapOvals.collectAsState()
   val showSeekTime by playerPreferences.showSeekTimeWhileSeeking.collectAsState()
   val doubleTapSeekAreaWidth by gesturePreferences.doubleTapSeekAreaWidth.collectAsState()
@@ -562,7 +561,19 @@ fun PlayerControls(
   // mpv can remain "seeking" until its cache refills. Only active scrubbing suppresses the spinner;
   // a real cache wait stays visible even when the controls have faded out.
   val showBufferingIndicator = bufferingState.visible
-  var resetControlsTimestamp by remember { mutableStateOf(0L) }
+  // Held as a State object (never read in this root scope): every button tap writes it, and the
+  // auto-hide effect in PlayerAutoHideControlsEffect is the only reader, so taps no longer
+  // recompose this entire controls tree.
+  val resetControlsTimestamp = remember { mutableLongStateOf(0L) }
+  // Scrolling a controls row must hold the auto-hide timer: a drag (and its fling) emits no
+  // click, so it never bumped resetControlsTimestamp and the bar faded out mid-scroll (#1119).
+  val controlsBarScrollTracker = remember { ScrollInProgressTracker() }
+  val leftCustomButtonsScrollState = rememberScrollState()
+  val rightCustomButtonsScrollState = rememberScrollState()
+  val portraitCustomButtonsScrollState = rememberScrollState()
+  TrackScrollInProgress(leftCustomButtonsScrollState, controlsBarScrollTracker)
+  TrackScrollInProgress(rightCustomButtonsScrollState, controlsBarScrollTracker)
+  TrackScrollInProgress(portraitCustomButtonsScrollState, controlsBarScrollTracker)
   val configuredDecoder by PlaybackSession.propString["hwdec"].collectAsStateWithLifecycle()
   val activeDecoder by PlaybackSession.propString["hwdec-current"].collectAsStateWithLifecycle()
   val decoder =
@@ -817,29 +828,19 @@ fun PlayerControls(
   // The auto-hide timer keeps running through a swipe-seek, even while paused.
   val isPlayingForAutoHide = paused == false || isHorizontalSeekGesture
 
-  LaunchedEffect(
-    controlsShown,
-    controlsInteractionEpoch,
-    isPlayingForAutoHide,
-    isSeeking,
-    resetControlsTimestamp,
-    areControlsLocked,
-    isAudioOnly,
-    isPlayerDrawerShown,
-  ) {
-    if (!isTelevision &&
-      !isAudioOnly &&
-      controlsShown &&
-      isPlayingForAutoHide &&
-      !isSeeking &&
-      !isPlayerDrawerShown
-    ) {
-      // Use 2 second delay when controls are locked, otherwise use user preference
-      val delayTime = if (areControlsLocked) 2000L else playerTimeToDisappear.toLong()
-      delay(delayTime)
-      viewModel.hideControls()
-    }
-  }
+  PlayerAutoHideControlsEffect(
+    viewModel = viewModel,
+    resetControlsTimestamp = resetControlsTimestamp,
+    controlsShown = controlsShown,
+    isPlayingForAutoHide = isPlayingForAutoHide,
+    isSeeking = isSeeking,
+    areControlsLocked = areControlsLocked,
+    isAudioOnly = isAudioOnly,
+    isPlayerDrawerShown = isPlayerDrawerShown,
+    scrollTracker = controlsBarScrollTracker,
+    isTelevision = isTelevision,
+    playerTimeToDisappear = playerTimeToDisappear,
+  )
 
   val videoOpenAnim by playerPreferences.videoOpenAnimation.collectAsState()
   val animSpeed by playerPreferences.animationSpeed.collectAsState()
@@ -1002,8 +1003,8 @@ fun PlayerControls(
             playbackStartedAtMs = videoOpenedAtMs,
           )
           key(playbackSessionState.generation) {
-            DoubleTapToSeekOvals(
-              amount = doubleTapSeekAmount,
+            ScopedDoubleTapToSeekOvals(
+              viewModel = viewModel,
               showOvals = false,
               showSeekIcon = true,
               showSeekTime = true,
@@ -1163,21 +1164,24 @@ fun PlayerControls(
             ).toPx()
           }
       val measuredTopExclusionPx = if (isPortrait) portraitTopExclusionPx else landscapeTopExclusionPx
-      val activeTopExclusionPx = if (measuredTopExclusionPx > 0f) measuredTopExclusionPx else topControlsFallbackPx
+      val tapBoundaryMarginPx = with(density) { 8.dp.toPx() }
+      val activeTopExclusionPx = maxOf(measuredTopExclusionPx, topControlsFallbackPx) + tapBoundaryMarginPx
       val activeBottomExclusionPx =
-        if (bottomExclusionPx > 0f) {
-          bottomExclusionPx
-        } else {
-          bottomSafeAreaInsets.getBottom(density).toFloat() +
-            with(density) { (BottomClusterFallbackRowHeight * 2 + spacing.small).toPx() }
-        }
+        (
+          if (bottomExclusionPx > 0f) {
+            bottomExclusionPx
+          } else {
+            bottomSafeAreaInsets.getBottom(density).toFloat() +
+              with(density) { (BottomClusterFallbackRowHeight * 2 + spacing.small).toPx() }
+          }
+        ) + tapBoundaryMarginPx
       GestureHandler(
         viewModel = viewModel,
         externalPanelShown = isPlayerDrawerShown,
         onDismissExternalPanel = { setPlayerDrawerShown(false) },
         onLockedTouchSideChanged = { isLeft ->
           showUnlockOnLeft = isLeft
-          resetControlsTimestamp = System.currentTimeMillis()
+          resetControlsTimestamp.value = System.currentTimeMillis()
         },
         onSeekRipple = { seekRippleRequest = it },
         topTapExclusionZonePx = activeTopExclusionPx,
@@ -1190,8 +1194,8 @@ fun PlayerControls(
             .onSizeChanged { playerBounds = it },
       ) {
         key(playbackSessionState.generation) {
-          DoubleTapToSeekOvals(
-            amount = doubleTapSeekAmount,
+          ScopedDoubleTapToSeekOvals(
+            viewModel = viewModel,
             showOvals = showDoubleTapOvals,
             showSeekIcon = showSeekTime,
             showSeekTime = showSeekTime,
@@ -1208,16 +1212,10 @@ fun PlayerControls(
         if (enableLiquidGlass && panel == Panels.None && playerKyantBackdrop != null) {
           VideoGlassBackdropSource(activeGlassSource, playerKyantBackdrop)
         }
-        if (brightness < 0) {
-          Box(
-            modifier =
-              Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = -brightness }
-                .background(Color.Black)
-                .zIndex(0f),
-          )
-        }
+        BrightnessDimOverlay(
+          viewModel = viewModel,
+          modifier = Modifier.zIndex(0f),
+        )
         // Keep this outside the controls' AnimatedVisibility / constraint layout.
         PersistentStatusHud(
           viewModel = viewModel,
@@ -1235,7 +1233,7 @@ fun PlayerControls(
 
         CompositionLocalProvider(
           LocalRippleConfiguration provides playerRippleConfiguration,
-          LocalPlayerButtonsClickEvent provides { resetControlsTimestamp = System.currentTimeMillis() },
+          LocalPlayerButtonsClickEvent provides { resetControlsTimestamp.value = System.currentTimeMillis() },
           LocalKyantPlayerBackdrop provides playerKyantBackdrop,
           LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
           LocalContentColor provides MaterialTheme.colorScheme.onSurface,
@@ -1402,10 +1400,6 @@ fun PlayerControls(
                 }
               }
               val idleBandCenter = clusterEdge.coerceAtLeast(0.dp)
-              val calculatedBottomExclusionPx = with(density) { (bottomSafeArea + bottomClusterTop).toPx() }
-              if (bottomExclusionPx != calculatedBottomExclusionPx) {
-                SideEffect { bottomExclusionPx = calculatedBottomExclusionPx }
-              }
               val buttonsBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Buttons] ?: idleBandCenter)
               val seekbarBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Seekbar] ?: idleBandCenter)
               val playbackBandCenter = createGuidelineFromBottom(bandCenters[BottomSlot.Playback] ?: idleBandCenter)
@@ -1493,7 +1487,7 @@ fun PlayerControls(
                       top.linkTo(parent.top, spacing.larger)
                       bottom.linkTo(parent.bottom, spacing.extraLarge)
                     },
-              ) { BrightnessSlider(brightness, 0f..1f, 0f..0.75f) }
+              ) { PlayerBrightnessSlider(viewModel = viewModel) }
 
               AnimatedVisibility(
                 isVolumeSliderShown && showVolumeGestureOverlay,
@@ -1629,6 +1623,17 @@ fun PlayerControls(
                   } else {
                     spacing.smaller
                   }
+              val calculatedBottomExclusionPx =
+                with(density) {
+                  (
+                    bottomSafeArea +
+                      bottomClusterTop +
+                      if (hasCustomRowInOrientation) customButtonsGap + customRowRestingHeight else 0.dp
+                  ).toPx()
+                }
+              if (bottomExclusionPx != calculatedBottomExclusionPx) {
+                SideEffect { bottomExclusionPx = calculatedBottomExclusionPx }
+              }
 
               val skipChipVisible =
                 currentSkippableSegment != null &&
@@ -1876,7 +1881,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState())
+                      .horizontalScroll(leftCustomButtonsScrollState)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   leftCustomButtons.forEach { button ->
@@ -1885,11 +1890,11 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
@@ -1916,7 +1921,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState(), reverseScrolling = true)
+                      .horizontalScroll(rightCustomButtonsScrollState, reverseScrolling = true)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   rightCustomButtons.forEach { button ->
@@ -1925,11 +1930,11 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
@@ -1957,7 +1962,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState())
+                      .horizontalScroll(portraitCustomButtonsScrollState)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   customButtons.forEach { button ->
@@ -1966,11 +1971,11 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
@@ -2054,7 +2059,7 @@ fun PlayerControls(
                 if (enableLiquidGlass) {
                   LiquidPillButton(
                     onClick = {
-                      resetControlsTimestamp = System.currentTimeMillis()
+                      resetControlsTimestamp.value = System.currentTimeMillis()
                       viewModel.skipActiveSegment()
                     },
                     horizontalPadding = 16.dp,
@@ -2075,7 +2080,7 @@ fun PlayerControls(
                       Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.skipActiveSegment()
                         },
                   ) {
@@ -2200,7 +2205,7 @@ fun PlayerControls(
                     AdaptiveControlsContainer(
                       onClick = {
                         if (viewModel.hasPrevious()) {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.playPrevious()
                         }
                       },
@@ -2234,7 +2239,7 @@ fun PlayerControls(
 
                     AdaptiveControlsContainer(
                       onClick = {
-                        resetControlsTimestamp = System.currentTimeMillis()
+                        resetControlsTimestamp.value = System.currentTimeMillis()
                         viewModel.pauseUnpause()
                       },
                       modifier =
@@ -2259,7 +2264,7 @@ fun PlayerControls(
                     AdaptiveControlsContainer(
                       onClick = {
                         if (viewModel.hasNext()) {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.playNext()
                         }
                       },
@@ -2294,7 +2299,7 @@ fun PlayerControls(
                 } else {
                   AdaptiveControlsContainer(
                     onClick = {
-                      resetControlsTimestamp = System.currentTimeMillis()
+                      resetControlsTimestamp.value = System.currentTimeMillis()
                       viewModel.pauseUnpause()
                     },
                     modifier =
@@ -2360,6 +2365,7 @@ fun PlayerControls(
                         playbackWidth = landscapePlaybackWidth,
                         renderButton = renderLandscapeButton,
                         playbackControls = playbackControls,
+                        scrollTracker = controlsBarScrollTracker,
                       )
                     }
                   }
@@ -2437,18 +2443,18 @@ fun PlayerControls(
                   remaining = effectiveRemaining,
                   onValueChange = {
                     isSeeking = true
-                    resetControlsTimestamp = System.currentTimeMillis()
+                    resetControlsTimestamp.value = System.currentTimeMillis()
                     viewModel.scrubTo(it)
                   },
                   onValueChangeFinished = { targetPosition ->
                     isSeeking = false
-                    resetControlsTimestamp = System.currentTimeMillis()
+                    resetControlsTimestamp.value = System.currentTimeMillis()
                     viewModel.seekFromScrub(targetPosition)
                     viewModel.showControls()
                   },
                   timersInverted = Pair(false, invertDuration),
                   durationTimerOnCLick = {
-                    resetControlsTimestamp = System.currentTimeMillis()
+                    resetControlsTimestamp.value = System.currentTimeMillis()
                     playerPreferences.invertDuration.set(!invertDuration)
                   },
                   positionTimerOnClick = {},
@@ -2618,6 +2624,7 @@ fun PlayerControls(
                     alignToEnd = false,
                     horizontalArrangement = Arrangement.spacedBy(spacing.small, Alignment.CenterHorizontally),
                     modifier = Modifier.onSizeChanged { if (it.height > 0) bottomHeights.rightButtons = it.height },
+                    scrollTracker = controlsBarScrollTracker,
                   )
                 } else {
                   PlayerButtonTheme {
@@ -2633,6 +2640,7 @@ fun PlayerControls(
                       modifier = Modifier.onSizeChanged { if (it.height > 0) bottomHeights.rightButtons = it.height },
                       renderButton = renderLandscapeButton,
                       playbackControls = {},
+                      scrollTracker = controlsBarScrollTracker,
                     )
                   }
                 }
@@ -2912,4 +2920,99 @@ private fun CustomControlButton(
       )
     }
   }
+}
+
+/**
+ * Auto-hide timer for the player controls, isolated in its own composable so per-tap writes to
+ * [resetControlsTimestamp] and `controlsInteractionEpoch` restart only this effect instead of
+ * recomposing the whole controls tree (every button tap used to do exactly that).
+ */
+@Composable
+private fun PlayerAutoHideControlsEffect(
+  viewModel: PlayerViewModel,
+  resetControlsTimestamp: androidx.compose.runtime.State<Long>,
+  controlsShown: Boolean,
+  isPlayingForAutoHide: Boolean,
+  isSeeking: Boolean,
+  areControlsLocked: Boolean,
+  isAudioOnly: Boolean,
+  isPlayerDrawerShown: Boolean,
+  scrollTracker: ScrollInProgressTracker,
+  isTelevision: Boolean,
+  playerTimeToDisappear: Int,
+) {
+  val controlsInteractionEpoch by viewModel.controlsInteractionEpoch.collectAsState()
+  LaunchedEffect(
+    controlsShown,
+    controlsInteractionEpoch,
+    isPlayingForAutoHide,
+    isSeeking,
+    resetControlsTimestamp.value,
+    areControlsLocked,
+    isAudioOnly,
+    isPlayerDrawerShown,
+    scrollTracker.isAnyScrollInProgress,
+  ) {
+    if (!isTelevision &&
+      !isAudioOnly &&
+      controlsShown &&
+      isPlayingForAutoHide &&
+      !isSeeking &&
+      !isPlayerDrawerShown &&
+      !scrollTracker.isAnyScrollInProgress
+    ) {
+      // Use 2 second delay when controls are locked, otherwise use user preference
+      val delayTime = if (areControlsLocked) 2000L else playerTimeToDisappear.toLong()
+      delay(delayTime)
+      viewModel.hideControls()
+    }
+  }
+}
+
+/**
+ * Black dim overlay shown while swipe-brightness is below zero. Collects brightness in its own
+ * scope so gesture ticks don't recompose the whole controls tree.
+ */
+@Composable
+private fun BrightnessDimOverlay(
+  viewModel: PlayerViewModel,
+  modifier: Modifier = Modifier,
+) {
+  val brightness by viewModel.currentBrightness.collectAsState()
+  if (brightness < 0) {
+    Box(
+      modifier =
+        modifier
+          .fillMaxSize()
+          .graphicsLayer { alpha = -brightness }
+          .background(Color.Black),
+    )
+  }
+}
+
+@Composable
+private fun PlayerBrightnessSlider(viewModel: PlayerViewModel) {
+  val brightness by viewModel.currentBrightness.collectAsState()
+  BrightnessSlider(brightness, 0f..1f, 0f..0.75f)
+}
+
+/** Collects the double-tap seek amount in its own scope instead of the controls root. */
+@Composable
+private fun ScopedDoubleTapToSeekOvals(
+  viewModel: PlayerViewModel,
+  showOvals: Boolean,
+  showSeekIcon: Boolean,
+  showSeekTime: Boolean,
+  rippleRequest: SeekRippleRequest?,
+  seekAreaFraction: Float,
+) {
+  val seekState by viewModel.seekState.collectAsState()
+  DoubleTapToSeekOvals(
+    amount = seekState.amount,
+    showOvals = showOvals,
+    showSeekIcon = showSeekIcon,
+    showSeekTime = showSeekTime,
+    rippleRequest = rippleRequest,
+    seekAreaFraction = seekAreaFraction,
+  )
 }

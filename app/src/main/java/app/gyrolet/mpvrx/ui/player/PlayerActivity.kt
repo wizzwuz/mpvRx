@@ -31,14 +31,13 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.core.animateFloatAsState
@@ -47,6 +46,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -124,6 +124,7 @@ import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
 import app.gyrolet.mpvrx.ui.torrent.torrentSelectionActivityClass
 import app.gyrolet.mpvrx.ui.tv.startForResultOrToast
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
+import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
 import app.gyrolet.mpvrx.utils.device.VulkanCapabilities
 import app.gyrolet.mpvrx.utils.device.appUiScaleOverrideConfiguration
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
@@ -151,6 +152,7 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -164,6 +166,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.koin.android.ext.android.inject
@@ -172,6 +175,29 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import app.gyrolet.mpvrx.preferences.preference.collectAsState as collectPreferenceAsState
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
+
+/**
+ * Supplies Compose animations started from Activity lifecycle coroutines with a frame clock.
+ *
+ * lifecycleScope has a Main dispatcher but is not a composition scope, so Compose animation
+ * APIs that call withFrameNanos otherwise fail when predictive Back is cancelled.
+ */
+private object PlayerMonotonicFrameClock : MonotonicFrameClock {
+  override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R =
+    suspendCancellableCoroutine { continuation ->
+      val choreographer = Choreographer.getInstance()
+      val callback =
+        Choreographer.FrameCallback { frameTimeNanos ->
+          if (continuation.isActive) {
+            continuation.resumeWith(Result.success(onFrame(frameTimeNanos)))
+          }
+        }
+      choreographer.postFrameCallback(callback)
+      continuation.invokeOnCancellation {
+        choreographer.removeFrameCallback(callback)
+      }
+    }
+}
 
 /**
  * Main player activity that handles video playback using the MPV library.
@@ -868,9 +894,14 @@ class PlayerActivity :
       playerPreferences.shouldBuildAutomaticQueue(isKnownAudioLaunch(intent)) &&
       !hasReusableSavedPlaybackSession
     ) {
-      val path = parsePathFromIntent(intent)
-      if (path != null) {
-        generatePlaylistFromFolder(path)
+      // Last-played FAB resumes carry no browsing list: restore the queue the file was last
+      // played from (snapshot), else the whole library — not just the file's folder (#1127).
+      // Not published here: the publish below (once the playlist is known) is the single one.
+      if (!loadQueueForHistoryResume(publishRestoredQueue = false)) {
+        val path = parsePathFromIntent(intent)
+        if (path != null) {
+          generatePlaylistFromFolder(path)
+        }
       }
     }
 
@@ -946,6 +977,7 @@ class PlayerActivity :
     setupPlayerControls()
     setupAudioPlayerViewObserver()
     setupMotionInterpolationObserver()
+    startCapturingLastPlaybackQueueSnapshot()
     setupLiveRendererSwitch()
     lifecycleScope.launch {
       thumbnailRepository.cacheRevision.drop(1).collect {
@@ -1075,6 +1107,12 @@ class PlayerActivity :
         override fun handleOnBackPressed() {
           // Already shrinking into the mini player; a second Back must not restart the hand-off.
           if (sheetCollapse != SheetCollapse.NONE) return
+          Log.d(
+            TAG,
+            "Back pressed: ready=$isReady sheet=${viewModel.sheetShown.value} " +
+              "panel=${viewModel.panelShown.value} locked=${viewModel.areControlsLocked.value} " +
+              "confirmExit=${gesturePreferences.confirmBackToExit.get()}",
+          )
           val sheetDrag = predictivePlayerSheetDrag
           predictivePlayerSheetDrag = null
           resetPredictiveBackProgress(animate = false)
@@ -1087,7 +1125,7 @@ class PlayerActivity :
           handleBackPress()
           if (sheetDrag != null && PlayerSheetTransitions.drag === sheetDrag) {
             predictivePlayerSheetRestoreJob =
-              lifecycleScope.launch {
+              lifecycleScope.launch(PlayerMonotonicFrameClock) {
                 if (pendingBackNavigationBackgroundTransition) delay(1_000L)
                 if (PlayerSheetTransitions.drag === sheetDrag) {
                   PlayerSheetTransitions.restoreDrag(sheetDrag, PlayerSheetTransitions.reducedMotion)
@@ -1171,7 +1209,7 @@ class PlayerActivity :
       predictivePlayerSheetDrag = null
       if (animate && !PlayerSheetTransitions.reducedMotion && ValueAnimator.areAnimatorsEnabled()) {
         predictivePlayerSheetRestoreJob =
-          lifecycleScope.launch {
+          lifecycleScope.launch(PlayerMonotonicFrameClock) {
             PlayerSheetTransitions.restoreDrag(active, reduceMotion = false)
           }
       } else {
@@ -2649,6 +2687,14 @@ class PlayerActivity :
         // leaves the screen (Home, an app switch, Recents, screen-off). It used to keep playing
         // here with no service at all, so it was audible in the background with no notification.
         if (isDeviceScreenOffOrLocked()) rememberResumeAfterUnlockBeforeForcedPause()
+        // Freeze synchronously NOW, before the surface teardown below can seize the native lock
+        // for seconds (GPU teardown stalls on some drivers). The async viewModel.pause() queues
+        // behind that teardown, letting the audio clock run on and the position drift seconds
+        // past the pause point while the user is at Home (#1124). Same synchronous freeze as
+        // silenceAudioOnClose() uses on close; viewModel.pause() still runs for its syncplay
+        // update and audio-focus abandon, and setting pause again is idempotent.
+        PlaybackSession.setPropertyBoolean("pause", true)
+        saveVideoPlaybackState(fileName, immediate = true)
         viewModel.pause()
       } else if (!isBackgroundPlaybackSessionActive && (isUserFinishing || isFinishing)) {
         viewModel.pause()
@@ -2985,15 +3031,7 @@ class PlayerActivity :
     isDarkBars: Boolean,
     isAudio: Boolean,
   ) {
-    val barStyle =
-      SystemBarStyle.auto(
-        lightScrim = android.graphics.Color.TRANSPARENT,
-        darkScrim = android.graphics.Color.TRANSPARENT,
-      ) { isDarkBars }
-    enableEdgeToEdge(
-      statusBarStyle = barStyle,
-      navigationBarStyle = barStyle,
-    )
+    enableEdgeToEdgeCompat(isDarkBars)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       window.isNavigationBarContrastEnforced = isAudio
     }
@@ -3017,12 +3055,11 @@ class PlayerActivity :
         applyLegacySystemBars(showStatus, showNavigation, isAudio, lightBars)
       } else {
         windowInsetsController.apply {
-          systemBarsBehavior =
-            if (isAudio) {
-              WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-            } else {
-              WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
+          // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE makes the first edge swipe only reveal the
+          // bars, eating the Back gesture with it (#873: two back swipes to leave the player).
+          // BEHAVIOR_DEFAULT lets system gestures through regardless of bar visibility, and
+          // handleSystemBarsVisibility still re-hides revealed bars after a short delay.
+          systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
 
           if (showStatus) {
             show(WindowInsetsCompat.Type.statusBars())
@@ -3063,7 +3100,8 @@ class PlayerActivity :
     var requestedFlags = layoutFlags
     if (!showStatus) requestedFlags = requestedFlags or View.SYSTEM_UI_FLAG_FULLSCREEN
     if (!showNavigation) requestedFlags = requestedFlags or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-    if (!isAudio) requestedFlags = requestedFlags or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+    // Non-sticky immersive, like BEHAVIOR_DEFAULT above: sticky would eat the first Back swipe.
+    if (!isAudio) requestedFlags = requestedFlags or View.SYSTEM_UI_FLAG_IMMERSIVE
     if (lightBars) {
       requestedFlags =
         requestedFlags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -5138,13 +5176,11 @@ class PlayerActivity :
     if (isAdvancingAtEof) return
     // Enabling background playback while watching does not transfer EOF ownership to the service.
     if (!MediaPlaybackService.activityForeground) return
-    // A dropped network stream can drain the demuxer and flip eof-reached mid-file. Only a
-    // position at (or within a couple of seconds of) the known duration is a real end.
     // The ViewModel copy of time-pos lags a seek that lands straight on EOF; eof-reached will not
     // fire again, so also read the session value mpv's event thread has already published.
     val durationSecs = viewModel.duration ?: 0
     val positionSecs = maxOf(viewModel.pos ?: 0, PlaybackSession.propInt["time-pos"].value ?: 0)
-    if (durationSecs > 0 && positionSecs < durationSecs - 2) return
+    if (!PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble())) return
     if (fileName.isNotBlank()) saveVideoPlaybackState(fileName, immediate = true)
 
     if (PlaybackSession.handleSleepTimerEndOfSong(PlaybackSession.state.value.generation)) return
@@ -5664,6 +5700,9 @@ class PlayerActivity :
         audioAlreadyDecided =
           restored.audioDecidedByRestore ||
             ManualAudioSelectionTracker.hasMarkForGeneration(loadedMediaIdentifier, loadGeneration),
+        subtitlesAlreadyDecided =
+          restored.subtitlesDecidedByRestore ||
+            ManualSubtitleSelectionTracker.hasMarkForGeneration(loadedMediaIdentifier, loadGeneration),
       )
     }
 
@@ -5988,6 +6027,7 @@ class PlayerActivity :
     if (saveIdentifier.isBlank()) return null
 
     return PlaybackSession.readLoadedPlaybackState(saveIdentifier) { position, duration, item ->
+      val sessionManualSubtitles = captureSessionManualSubtitleSelection(saveIdentifier)
       PlaybackStateSnapshot(
         mediaIdentifier = saveIdentifier,
         mediaTitle = mediaTitle,
@@ -6012,6 +6052,8 @@ class PlayerActivity :
         audioDelayMs = ((PlaybackSession.getPropertyDouble("audio-delay") ?: 0.0) * MILLISECONDS_TO_SECONDS).toInt(),
         externalSubtitles = viewModel.externalSubtitles.joinToString("|"),
         sessionManualAudioId = captureSessionManualAudioId(saveIdentifier),
+        sessionManualSid = sessionManualSubtitles?.first,
+        sessionManualSecondarySid = sessionManualSubtitles?.second,
         externalAudio = viewModel.externalAudioTracks.joinToString("|"),
       )
     }
@@ -6030,6 +6072,21 @@ class PlayerActivity :
     if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.AUDIO_TRACK_SELECTION)) return null
     val marked = ManualAudioSelectionTracker.markedTrackId(identifier) ?: return null
     return marked.takeIf { it == getTrackSelectionId("aid") }
+  }
+
+  /**
+   * The manual subtitle decision to persist with this save, or null when this session holds
+   * none. Subtitle counterpart of [captureSessionManualAudioId]: a decision exists only when
+   * the user picked tracks by hand for this file and the pair current now is still that pick
+   * (0 = off slot). While mpv.conf owns subtitle selection the app records no picks either.
+   */
+  private fun captureSessionManualSubtitleSelection(identifier: String): Pair<Int, Int>? {
+    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.SUBTITLE_TRACK_SELECTION)) return null
+    val marked = ManualSubtitleSelectionTracker.markedPair(identifier) ?: return null
+    val current =
+      getTrackSelectionId("sid").coerceAtLeast(0) to
+        getTrackSelectionId("secondary-sid").coerceAtLeast(0)
+    return marked.takeIf { it == current }
   }
 
   private fun readMpvIntSeconds(
@@ -6078,6 +6135,15 @@ class PlayerActivity :
     // a saved manual selection applied, or a yt-dlp pick resolved after its reload — so
     // TrackSelector's automatic correction must not run for this load.
     val audioDecidedByRestore: Boolean = false,
+    // True when a saved manual subtitle selection decided this load during the restore, so
+    // TrackSelector's automatic preferred-language pick must not run for this load.
+    val subtitlesDecidedByRestore: Boolean = false,
+  )
+
+  /** Which selections [applyPlaybackState] already decided, so no automatic step re-decides them. */
+  private data class PlaybackStateRestoreResult(
+    val audioDecided: Boolean = false,
+    val subtitlesDecided: Boolean = false,
   )
 
   private suspend fun loadVideoPlaybackState(
@@ -6124,8 +6190,8 @@ class PlayerActivity :
       var audioDecided =
         ManualAudioSelectionTracker.resolveReloadPending(identifier, getTrackSelectionId("aid"))
 
-      val manualAudioApplied = applyPlaybackState(state, loadGeneration = loadGeneration)
-      audioDecided = audioDecided || manualAudioApplied
+      val restoreResult = applyPlaybackState(state, loadGeneration = loadGeneration)
+      audioDecided = audioDecided || restoreResult.audioDecided
 
       if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return@runCatching LoadedPlaybackState()
 
@@ -6139,6 +6205,7 @@ class PlayerActivity :
         hasSavedTracks = state != null,
         subtitlesOff = state != null && state.sid <= 0,
         audioDecidedByRestore = audioDecided,
+        subtitlesDecidedByRestore = restoreResult.subtitlesDecided,
       )
     }.onFailure { e ->
       Log.e(TAG, "Error loading playback state", e)
@@ -6155,8 +6222,8 @@ class PlayerActivity :
   private suspend fun applyPlaybackState(
     state: PlaybackStateEntity?,
     loadGeneration: Long,
-  ): Boolean {
-    if (state == null) return false
+  ): PlaybackStateRestoreResult {
+    if (state == null) return PlaybackStateRestoreResult()
 
     val subDelay = state.subDelay / DELAY_DIVISOR
     val audioDelay = state.audioDelay / DELAY_DIVISOR
@@ -6167,11 +6234,11 @@ class PlayerActivity :
       Log.d(TAG, "Restoring ${externalSubUris.size} external subtitle(s)")
 
       for (subUri in externalSubUris) {
-        if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return false
+        if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return PlaybackStateRestoreResult()
         viewModel.addSubtitleSuspend(Uri.parse(subUri), select = false, silent = true)
       }
     }
-    if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return false
+    if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return PlaybackStateRestoreResult()
 
     // Restore external audio tracks next, before the saved selection: a saved manual
     // pick can point at one of these tracks, and it only exists again once re-added.
@@ -6181,11 +6248,11 @@ class PlayerActivity :
       Log.d(TAG, "Restoring ${externalAudioUris.size} external audio track(s)")
 
       for (audioUri in externalAudioUris) {
-        if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return false
+        if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return PlaybackStateRestoreResult()
         viewModel.addAudioSuspend(Uri.parse(audioUri), silent = true, forRestore = true)
       }
     }
-    if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return false
+    if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return PlaybackStateRestoreResult()
 
     if (!MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.SUBTITLE_TRACK_SELECTION)) {
       val restoredSid = state.sid.takeIf { it > 0 }?.toString() ?: "no"
@@ -6202,6 +6269,15 @@ class PlayerActivity :
       primaryPosition = subtitlesPreferences.subPos.get(),
       forceAssOverride = subtitlesPreferences.overrideAssSubs.get(),
     )
+
+    // A saved manual subtitle selection is validated and applied here too, right after the
+    // legacy sid restore above (and after the external subtitles were re-added, so a pick
+    // pointing at one of them exists again). When it applied, the load reports subtitles as
+    // decided, so TrackSelector's automatic preferred-language pick cannot override the
+    // track the user chose by hand for this file. A manual record that is not usable for
+    // this load leaves the record stored and lets the automatic rules decide this open.
+    val manualSubtitlesApplied = trackSelector.applySavedSubtitleSelection(state, loadGeneration)
+    if (!PlaybackSession.isCurrentGeneration(loadGeneration)) return PlaybackStateRestoreResult()
 
     // The saved manual audio selection is applied here, inside the restore — ahead of the
     // saved position taking effect and ahead of TrackSelector's automatic correction —
@@ -6224,7 +6300,10 @@ class PlayerActivity :
     // Restore video zoom from saved state
     viewModel.setVideoZoom(state.videoZoom)
 
-    return manualAudioApplied
+    return PlaybackStateRestoreResult(
+      audioDecided = manualAudioApplied,
+      subtitlesDecided = manualSubtitlesApplied,
+    )
   }
 
   private suspend fun restorePlaybackPosition(
@@ -6504,11 +6583,11 @@ class PlayerActivity :
     // Transport intents control the existing session and must not replace its media/source intent.
     when (intent.action) {
       MediaPlaybackService.ACTION_NOTIFICATION_PREVIOUS -> {
-        playPreviousQueueItem()
+        viewModel.handleMediaPrevious(useQueue = true)
         return
       }
       MediaPlaybackService.ACTION_NOTIFICATION_NEXT -> {
-        playNextQueueItem()
+        viewModel.handleMediaNext(useQueue = true)
         return
       }
       MediaPlaybackService.ACTION_OPEN_PLAYER -> {
@@ -6659,9 +6738,11 @@ class PlayerActivity :
       playlistId == null &&
       playerPreferences.shouldBuildAutomaticQueue(isKnownAudioLaunch(intent))
     ) {
-      val path = parsePathFromIntent(intent)
-      if (path != null) {
-        generatePlaylistFromFolder(path)
+      if (!loadQueueForHistoryResume()) {
+        val path = parsePathFromIntent(intent)
+        if (path != null) {
+          generatePlaylistFromFolder(path)
+        }
       }
     }
 
@@ -7852,7 +7933,12 @@ class PlayerActivity :
         }
         TvPlayerRemoteAction.TOGGLE_PLAYBACK -> {
           consumedTvRemoteKeys += keyCode
-          if ((event?.repeatCount ?: 0) == 0) viewModel.pauseUnpause()
+          if ((event?.repeatCount ?: 0) == 0) {
+            when (keyCode) {
+              KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> viewModel.handleMediaPlayPause()
+              else -> viewModel.pauseUnpause()
+            }
+          }
           viewModel.showControls()
           return true
         }
@@ -7874,10 +7960,10 @@ class PlayerActivity :
           consumedTvRemoteKeys += keyCode
           if ((event?.repeatCount ?: 0) == 0) {
             when (keyCode) {
-              KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.unpause()
-              KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.pause()
-              KeyEvent.KEYCODE_MEDIA_PREVIOUS -> viewModel.playPrevious()
-              KeyEvent.KEYCODE_MEDIA_NEXT -> viewModel.playNext()
+              KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.handleMediaPlayPause(shouldPlay = true)
+              KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.handleMediaPlayPause(shouldPlay = false)
+              KeyEvent.KEYCODE_MEDIA_PREVIOUS -> viewModel.handleMediaPrevious(useQueue = true)
+              KeyEvent.KEYCODE_MEDIA_NEXT -> viewModel.handleMediaNext(useQueue = true)
             }
           }
           return true
@@ -8019,12 +8105,12 @@ class PlayerActivity :
       }
 
       KeyEvent.KEYCODE_MEDIA_PLAY -> {
-        viewModel.unpause()
+        viewModel.handleMediaPlayPause(shouldPlay = true)
         return true
       }
 
       KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-        viewModel.pause()
+        viewModel.handleMediaPlayPause(shouldPlay = false)
         return true
       }
 
@@ -8354,6 +8440,87 @@ class PlayerActivity :
   }
 
   /**
+   * Removes the playlist item at [index] from the local playlist, the playback queue and, when it
+   * belongs to a saved playlist, from the database.
+   */
+  override fun removeQueueItem(index: Int) {
+    if (index !in playlist.indices) return
+    if (isM3uPlaylist) return
+    if (PlaybackSession.queue.value.currentItem
+        ?.audiobook != null
+    ) {
+      return
+    }
+
+    val removedCurrent = index == playlistIndex
+    val previousSize = playlist.size
+
+    val mutablePlaylist = playlist.toMutableList()
+    mutablePlaylist.removeAt(index)
+    playlist = mutablePlaylist
+
+    // Keep every index-aligned metadata list on the same row as its URI.
+    if (networkPlaylistPaths.size == previousSize) {
+      networkPlaylistPaths = networkPlaylistPaths.toMutableList().apply { removeAt(index) }
+    }
+    if (networkPlaylistTitles.size == previousSize) {
+      networkPlaylistTitles = networkPlaylistTitles.toMutableList().apply { removeAt(index) }
+    }
+    if (networkPlaylistHeaders.size == previousSize) {
+      networkPlaylistHeaders = networkPlaylistHeaders.toMutableList().apply { removeAt(index) }
+    }
+    if (networkPlaylistArtworkUrls.size == previousSize) {
+      networkPlaylistArtworkUrls = networkPlaylistArtworkUrls.toMutableList().apply { removeAt(index) }
+    }
+
+    if (playlistItems.isNotEmpty() && index in playlistItems.indices) {
+      val mutableItems = playlistItems.toMutableList()
+      val removedItem = mutableItems.removeAt(index)
+      playlistItems = mutableItems
+
+      playlistEntity?.let { entity ->
+        if (!isM3uPlaylist) {
+          lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+              playlistRepository.removeItemsFromPlaylist(listOf(removedItem))
+              // Reorder from the rows that actually survived, so a concurrent removal cannot
+              // leave a deleted item in the order being written back.
+              val remainingOrder = playlistRepository.getPlaylistItems(entity.id).map { it.id }
+              playlistRepository.reorderPlaylistItems(entity.id, remainingOrder)
+            }.onFailure { e ->
+              Log.e(TAG, "Error removing playlist item", e)
+            }
+          }
+        }
+      }
+    }
+
+    playlistIndex =
+      when {
+        playlist.isEmpty() -> 0
+        removedCurrent -> index.coerceAtMost(playlist.lastIndex)
+        index < playlistIndex -> playlistIndex - 1
+        else -> playlistIndex
+      }
+
+    val queueUpdated = PlaybackSession.removeQueueItem(index)
+    if (!queueUpdated) publishPlaylistToSession()
+    when {
+      playlist.isEmpty() -> closePlayerAfterQueueEmptied()
+      // The queue now points at the next item, but nothing has loaded it yet.
+      removedCurrent -> loadPlaylistItemInternal(playlistIndex, saveCurrentPlaybackState = false)
+    }
+    viewModel.refreshPlaylistItems()
+  }
+
+  private fun closePlayerAfterQueueEmptied() {
+    // finish() mutes at once and the normal teardown stops the now-empty core; there is nothing
+    // left to keep playing.
+    isUserFinishing = true
+    if (isInPictureInPictureMode) finishAndRemoveTask() else finish()
+  }
+
+  /**
    * Play the next video in the playlist
    */
   override fun playNextQueueItem() {
@@ -8595,7 +8762,11 @@ class PlayerActivity :
    * Get file name from URI (used for playlist items)
    */
   private fun getFileNameFromUri(uri: Uri): String {
-    getDisplayNameFromUri(uri)?.let { return it }
+    // Only content:// URIs can answer a display-name query; asking the resolver about
+    // file:// or http(s):// URIs just wastes a binder round-trip per playlist item.
+    if (uri.scheme == "content") {
+      getDisplayNameFromUri(uri)?.let { return it }
+    }
     return extractFileNameFromUri(uri)
   }
 
@@ -8898,9 +9069,41 @@ class PlayerActivity :
     return saved.originalUri == uri || saved.stableId == getMediaIdentifierFromUri(this, "")
   }
 
+  private var uriMetadataWarmJob: Job? = null
+  private var uriMetadataWarmGeneration = 0
+
   private fun publishPlaylistToSession() {
     if (!ownsPlaybackSession()) return
+    val items = buildPlaybackQueueItems()
+
+    PlaybackSession.replaceQueue(
+      items = items,
+      currentIndex = playlistIndex,
+      isExplicitQueue = true,
+      isM3u = isM3uPlaylist,
+    )
+    PlaybackSession.setRepeatMode(viewModel.repeatMode.value)
+    PlaybackSession.setShuffleEnabled(viewModel.shuffleEnabled.value)
+    warmMissingUriMetadata()
+  }
+
+  /**
+   * Builds queue items from [MediaUriResolutionCache] only: no MediaStore queries on this
+   * thread except for the item about to play. Unresolved content items get a placeholder
+   * title and keep the stable id they already had in the session (or the URI digest on a
+   * first publish); [warmMissingUriMetadata] backfills them in the background.
+   */
+  private fun buildPlaybackQueueItems(): List<PlaybackItem> {
     val existingQueueItems = PlaybackSession.queue.value.items
+    // Index the current queue once instead of scanning it per playlist item: publishing the
+    // whole library (last-played FAB resume, #1128) was O(N*M) on the main thread.
+    val existingByUri =
+      HashMap<String, PlaybackItem>(existingQueueItems.size * 2).apply {
+        for (item in existingQueueItems) {
+          putIfAbsent(item.originalUri, item)
+          putIfAbsent(item.playableUri, item)
+        }
+      }
     val launchPosterUrl = intent.getStringExtra(MediaUtils.EXTRA_MEDIA_POSTER_URL)
     val launchMimeType = intent.type ?: "audio/*".takeIf { isKnownAudioLaunch(intent) }
     val items =
@@ -8919,10 +9122,41 @@ class PlayerActivity :
           } else {
             null
           }
+        val scopedDocumentUri =
+          networkSource == null &&
+            app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY &&
+            uri.scheme == "content" &&
+            DocumentsContract.isDocumentUri(this, uri)
+        val uriString = uri.toString()
+        val cachedMetadata = MediaUriResolutionCache.get(uriString)
+        val isCurrentItem = index == playlistIndex
+        // Lazy resolution: cache and file:// paths are free; only the item about to play
+        // is resolved synchronously on a cache miss. Everything else waits for the
+        // background bulk warm-up instead of querying MediaStore per item here.
+        val localPath =
+          when {
+            networkSource != null || scopedDocumentUri -> null
+            uri.scheme == "file" -> uri.path
+            uri.scheme != "content" -> null
+            cachedMetadata?.localPath != null -> cachedMetadata.localPath
+            isCurrentItem -> {
+              uri.resolveLocalPath(this)?.also { resolved ->
+                MediaUriResolutionCache.put(
+                  uriString,
+                  ResolvedUriMetadata(localPath = resolved, title = cachedMetadata?.title),
+                )
+              }
+            }
+            else -> null
+          }
+        val existingItem = existingByUri[uriString]
         val title =
           databaseItem?.fileName?.takeIf { it.isNotBlank() }
             ?: networkPlaylistTitles.getOrNull(index)?.takeIf { it.isNotBlank() }
-            ?: getFileNameFromUri(uri)
+            ?: cachedMetadata?.title?.takeIf { it.isNotBlank() }
+            ?: localPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: existingItem?.title?.takeIf { it.isNotBlank() }
+            ?: if (isCurrentItem) getFileNameFromUri(uri) else null
         val storedHeaders =
           databaseItem
             ?.userAgent
@@ -8930,22 +9164,17 @@ class PlayerActivity :
             ?.let { userAgent -> mapOf("User-Agent" to userAgent) }
             .orEmpty()
         val headers = buildMediaHeaders(uri, networkPlaylistHeaders.getOrNull(index).orEmpty(), storedHeaders)
-        val existingItem =
-          existingQueueItems.firstOrNull { it.originalUri == uri.toString() || it.playableUri == uri.toString() }
 
         PlaybackItem.fromUri(
-          uri = uri.toString(),
+          uri = uriString,
           stableId =
-            if (networkSource == null &&
-              app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY &&
-              uri.scheme == "content" &&
-              DocumentsContract.isDocumentUri(this, uri)
-            ) {
-              PlaybackIdentity.forUri(uri.toString())
-            } else if (networkSource == null) {
-              uri.resolveLocalPath(this)?.let(PlaybackIdentity::forLocalPath)
-            } else {
-              null
+            when {
+              scopedDocumentUri -> PlaybackIdentity.forUri(uriString)
+              networkSource != null -> null
+              localPath != null -> PlaybackIdentity.forLocalPath(localPath)
+              // Keep the identity an item already in the session was published with;
+              // a first-time unresolved item falls back to the URI digest in fromUri.
+              else -> existingItem?.stableId
             },
           title = title,
           artist = existingItem?.artist,
@@ -8962,21 +9191,145 @@ class PlayerActivity :
             databaseItem?.tvgLogo?.takeIf { it.isNotBlank() }
               ?: networkPlaylistArtworkUrls.getOrNull(index)?.takeIf { it.isNotBlank() }
               ?: existingItem?.artworkUri
-              ?: (if (index == playlistIndex) launchPosterUrl else null),
+              ?: (if (isCurrentItem) launchPosterUrl else null),
           durationSeconds = existingItem?.durationSeconds,
           videoWidth = existingItem?.videoWidth ?: 0,
           videoHeight = existingItem?.videoHeight ?: 0,
         )
       }
+    return items
+  }
 
-    PlaybackSession.replaceQueue(
-      items = items,
-      currentIndex = playlistIndex,
-      isExplicitQueue = true,
-      isM3u = isM3uPlaylist,
-    )
-    PlaybackSession.setRepeatMode(viewModel.repeatMode.value)
-    PlaybackSession.setShuffleEnabled(viewModel.shuffleEnabled.value)
+  /**
+   * Bulk-prefetches MediaStore metadata for content URIs the cache does not know yet, off
+   * the main thread, and keeps it in [MediaUriResolutionCache] for future publishes. The
+   * just-published queue is then title-enriched in place (no queue rebuild, no identity
+   * or shuffle churn); a newer publish supersedes this warm-up via the generation counter.
+   */
+  private fun warmMissingUriMetadata() {
+    val missing =
+      playlist
+        .mapNotNull { uri ->
+          uri
+            .takeIf { it.scheme == "content" }
+            ?.toString()
+            ?.takeUnless(MediaUriResolutionCache::contains)
+        }
+        .distinct()
+    if (missing.isEmpty()) return
+    uriMetadataWarmJob?.cancel()
+    val generation = ++uriMetadataWarmGeneration
+    uriMetadataWarmJob =
+      lifecycleScope.launch(Dispatchers.IO) {
+        val resolved = resolveUriMetadata(missing)
+        if (resolved.isEmpty() || generation != uriMetadataWarmGeneration) return@launch
+        withContext(Dispatchers.Main) {
+          if (generation != uriMetadataWarmGeneration) return@withContext
+          PlaybackSession.enrichQueueItemTitles(resolved)
+        }
+      }
+  }
+
+  /**
+   * Resolves [uris] into the cache and returns the metadata worth enriching queued items
+   * with. MediaStore URIs are resolved with chunked `_ID IN (…)` queries (a few queries
+   * for a whole library instead of one per item); anything else falls back to the
+   * per-URI resolution, still off the main thread.
+   */
+  private suspend fun resolveUriMetadata(uris: List<String>): Map<String, ResolvedUriMetadata> {
+    val resolvedMetadata = HashMap<String, ResolvedUriMetadata>()
+    val parsed =
+      uris.mapNotNull { uriString ->
+        runCatching { Uri.parse(uriString) }.getOrNull()?.let { uriString to it }
+      }
+    if (parsed.isEmpty()) return resolvedMetadata
+
+    data class MediaUriRef(val uriString: String, val id: String, val collection: Uri)
+
+    val mediaRefs =
+      parsed.mapNotNull { (uriString, uri) ->
+        val id =
+          uri.lastPathSegment?.takeIf { segment -> segment.all(Char::isDigit) }
+            ?: return@mapNotNull null
+        val collection =
+          when (uri.pathSegments.getOrNull(1)) {
+            "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "image", "images" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else -> return@mapNotNull null
+          }
+        MediaUriRef(uriString, id, collection)
+      }
+    val attemptedMediaUris = mediaRefs.mapTo(HashSet()) { it.uriString }
+
+    mediaRefs.groupBy { it.collection }.forEach { (collection, refs) ->
+      refs.chunked(MEDIA_BULK_QUERY_CHUNK).forEach { chunk ->
+        currentCoroutineContext().ensureActive()
+        val refsById = chunk.groupBy { it.id }
+        val selection = "_ID IN (${chunk.joinToString(",") { "?" }})"
+        runCatching {
+          contentResolver.query(
+            collection,
+            arrayOf(
+              MediaStore.MediaColumns._ID,
+              MediaStore.MediaColumns.DATA,
+              MediaStore.MediaColumns.DISPLAY_NAME,
+            ),
+            selection,
+            chunk.map { it.id }.toTypedArray(),
+            null,
+          )?.use { cursor ->
+            val idColumn = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+            val dataColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            val nameColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (idColumn < 0) return@use
+            while (cursor.moveToNext()) {
+              val matchingRefs = refsById[cursor.getString(idColumn)] ?: continue
+              val localPath =
+                if (dataColumn >= 0) {
+                  cursor.getString(dataColumn)?.takeIf { it.isNotBlank() }
+                } else {
+                  null
+                }
+              val displayName =
+                if (nameColumn >= 0) {
+                  cursor.getString(nameColumn)?.takeIf { it.isNotBlank() }
+                } else {
+                  null
+                }
+              matchingRefs.forEach { ref ->
+                val metadata = ResolvedUriMetadata(localPath = localPath, title = displayName)
+                MediaUriResolutionCache.put(ref.uriString, metadata)
+                if (localPath != null || displayName != null) {
+                  resolvedMetadata[ref.uriString] = metadata
+                }
+              }
+            }
+          }
+        }.onFailure { error ->
+          Log.d(TAG, "Bulk MediaStore warm-up failed: ${error.message}")
+        }
+      }
+    }
+
+    // Non-MediaStore content URIs (documents, custom providers): resolve one by one.
+    // URIs the bulk query already attempted are skipped: a miss there means the row is
+    // gone or unindexed, and a per-item query would only repeat the same answer.
+    for ((uriString, uri) in parsed) {
+      if (uriString in attemptedMediaUris) continue
+      currentCoroutineContext().ensureActive()
+      val localPath = uri.resolveLocalPath(this)
+      val displayName = getDisplayNameFromUri(uri)
+      val title =
+        displayName?.takeIf { it.isNotBlank() }
+          ?: localPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+      if (localPath != null || title != null) {
+        val metadata = ResolvedUriMetadata(localPath = localPath, title = title)
+        MediaUriResolutionCache.put(uriString, metadata)
+        resolvedMetadata[uriString] = metadata
+      }
+    }
+    return resolvedMetadata
   }
 
   private fun buildNetworkMediaIdentifier(
@@ -9017,6 +9370,153 @@ class PlayerActivity :
     launchSource == "video_list" ||
       launchSource == "recently_played_button" ||
       launchSource == "first_video_button"
+
+  /**
+   * Launches that resume the last-played file from a FAB/menu without any browsing-list context
+   * (Folder list, Files, Recently Played, Music FABs). Their queue is restored from where the
+   * file was actually last played (see [restoreLastPlaybackQueueSnapshot]), falling back to
+   * the whole media library of its media type — not the file's own folder, which
+   * [generatePlaylistFromFolder] would otherwise build (#1127).
+   * Mirrors `MediaUtils.isHistoryResumeLaunch`.
+   */
+  private fun isHistoryResumeLaunchSource(launchSource: String?): Boolean =
+    launchSource == "recently_played" ||
+      launchSource == "recently_played_button" ||
+      launchSource == "quick_play_fab"
+
+  /**
+   * Keeps [PlayerPreferences.lastPlaybackQueueSnapshot] in step with the queue that is actually
+   * playing, so a later last-played FAB resume can restore exactly where the song was last
+   * played from — its folder queue, the all-songs list, a user playlist, a search result (#1127).
+   * Only READY/BACKGROUND playback counts, so the temporary one-item launch queue never
+   * overwrites a real snapshot; network/torrent/audiobook queues are not snapshot (their items
+   * need live sources/headers a URI list cannot restore).
+   */
+  private fun startCapturingLastPlaybackQueueSnapshot() {
+    // Encoding the whole queue to one string is O(queue bytes); keep that (and the
+    // preference write) off the main thread instead of rebuilding it on every emission.
+    lifecycleScope.launch(Dispatchers.Default) {
+      combine(PlaybackSession.queue, PlaybackSession.state) { queue, state -> queue to state }
+        .map { (queue, state) ->
+          val current = queue.currentItem
+          if (state.phase !in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND) ||
+            queue.items.size <= 1 ||
+            queue.items.size > MAX_LAST_PLAYBACK_QUEUE_SNAPSHOT_ITEMS ||
+            current == null ||
+            current.audiobook != null ||
+            queue.items.any { it.networkSource != null || it.torrentFileIndex != null }
+          ) {
+            null
+          } else {
+            (listOf(queue.currentIndex.toString()) + queue.items.map { it.originalUri })
+              .joinToString("\n")
+          }
+        }.distinctUntilChanged()
+        .collect { encoded ->
+          if (!encoded.isNullOrBlank() && playerPreferences.lastPlaybackQueueSnapshot.get() != encoded) {
+            playerPreferences.lastPlaybackQueueSnapshot.set(encoded)
+          }
+        }
+    }
+  }
+
+  /**
+   * Restores the snapshot queue when it contains the file being resumed. The resumed position
+   * prefers the saved index when that entry is the resumed file, else the first matching entry.
+   */
+  private fun restoreLastPlaybackQueueSnapshot(publish: Boolean = true): Boolean {
+    val encoded = playerPreferences.lastPlaybackQueueSnapshot.get()
+    if (encoded.isBlank()) return false
+    val lines = encoded.lines().filter { it.isNotBlank() }
+    val savedIndex = lines.firstOrNull()?.toIntOrNull() ?: return false
+    val uris = lines.drop(1).mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+    if (uris.size <= 1) return false
+    val intentUriString = intent.dataString
+    val intentPath = parsePathFromIntent(intent)?.let(::normalizePlaylistFilePath)
+    // Match without a resolver query per queue item: this runs on the main thread during
+    // launch, and a full-library snapshot made it one MediaStore query per song (#1128).
+    // Exact-URI and file-path comparisons are pure string work; content URIs are matched
+    // by MediaStore id looked up once for the resumed file's path.
+    val mediaStoreId = intentPath?.let(::mediaStoreIdForPath)
+    fun matchesCheaply(uri: Uri): Boolean =
+      uri.toString() == intentUriString ||
+        (intentPath != null &&
+          uri.scheme in setOf("file", null) &&
+          uri.path?.let(::normalizePlaylistFilePath) == intentPath) ||
+        (mediaStoreId != null && uri.lastPathSegment == mediaStoreId)
+    fun matchesByResolution(uri: Uri): Boolean =
+      matchesCheaply(uri) ||
+        (intentPath != null &&
+          uri.resolveLocalPath(this)?.let(::normalizePlaylistFilePath) == intentPath)
+    val savedEntry = uris.getOrNull(savedIndex)
+    val index =
+      when {
+        savedEntry != null && matchesCheaply(savedEntry) -> savedIndex
+        else ->
+          uris.indexOfFirst(::matchesCheaply).takeIf { it >= 0 }
+            // Legacy per-item resolution, kept only for small queues where its cost is
+            // bounded; large snapshots rely on the cheap matches above plus the
+            // full-library fallback in loadQueueForHistoryResume.
+            ?: if (uris.size <= MAX_SNAPSHOT_MATCH_RESOLUTION_SCAN) {
+              uris.indexOfFirst(::matchesByResolution)
+            } else {
+              -1
+            }
+      }
+    if (index < 0) return false
+
+    playlistEntity = null
+    playlistItems = emptyList()
+    isM3uPlaylist = false
+    playlist = uris
+    networkPlaylistPaths = emptyList()
+    networkPlaylistTitles = emptyList()
+    networkPlaylistArtworkUrls = emptyList()
+    networkPlaylistHeaders = emptyList()
+    networkPlaylistConnectionId = -1L
+    playlistIndex = index
+    // The onCreate path publishes right after this (completePlayerCreation) and publishing
+    // twice put two full-library builds on the main thread before the player could respond.
+    if (publish) {
+      publishPlaylistToSession()
+    }
+    viewModel.refreshPlaylistItems()
+    Log.d(TAG, "Restored last-played queue snapshot: ${uris.size} items at $index")
+    return true
+  }
+
+  /** The MediaStore id of the file at [path], or null when it is not indexed. One query. */
+  private fun mediaStoreIdForPath(path: String): String? = runCatching {
+    contentResolver
+      .query(
+        MediaStore.Files.getContentUri("external"),
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.DATA} = ?",
+        arrayOf(path),
+        null,
+      )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+  }.getOrNull()
+
+  /**
+   * Queue for a history-resume launch: the exact queue the file was last played from when a
+   * snapshot of it survives, otherwise the full (type-filtered) media library.
+   */
+  private fun loadQueueForHistoryResume(publishRestoredQueue: Boolean = true): Boolean {
+    if (!isHistoryResumeLaunchSource(intent.getStringExtra("launch_source"))) return false
+    if (restoreLastPlaybackQueueSnapshot(publish = publishRestoredQueue)) return true
+    lifecycleScope.launch(Dispatchers.IO) {
+      try {
+        loadPlaylistById(
+          pid = ALL_VIDEOS_PLAYLIST_ID,
+          sourceIntent = intent,
+          logPrefix = "Loaded all-media queue for last-played resume",
+        )
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to load all-media queue for last-played resume", e)
+      }
+    }
+    return true
+  }
 
   private fun normalizePlaylistFilePath(path: String): String = path.replace("\\", "/")
 
@@ -9159,6 +9659,17 @@ class PlayerActivity :
       val updatedAt =
         allVideos.maxOfOrNull { it.dateModified * 1000L } ?: System.currentTimeMillis()
       if (!isCurrentMediaRequest(expectedGeneration)) return
+      // The library scan already resolved every path/title above; seed the cache with it
+      // so publishing this queue needs no MediaStore queries at all.
+      allVideos.forEach { video ->
+        MediaUriResolutionCache.put(
+          video.uri.toString(),
+          ResolvedUriMetadata(
+            localPath = video.path.takeIf { it.isNotBlank() },
+            title = video.displayName.takeIf { it.isNotBlank() },
+          ),
+        )
+      }
 
       withContext(Dispatchers.Main) {
         if (!isCurrentMediaRequest(expectedGeneration)) return@withContext
@@ -9674,6 +10185,18 @@ class PlayerActivity :
 
     // The browser starts the container probe on tap, so this mostly finds it finished already.
     private const val PREFETCHED_GEOMETRY_WAIT_MS = 200L
+
+    // Snapshot queues larger than this are not persisted for FAB resume (#1128): the encoded
+    // string lives in the shared preferences file, and past this size restoring falls back
+    // to the full media library queue instead.
+    private const val MAX_LAST_PLAYBACK_QUEUE_SNAPSHOT_ITEMS = 4_096
+
+    // Bound for the legacy per-item MediaStore resolution scan when matching a restored
+    // snapshot queue on the main thread; larger queues use string/id matching only.
+    private const val MAX_SNAPSHOT_MATCH_RESOLUTION_SCAN = 300
+
+    // Ids per bulk MediaStore warm-up query, kept under the SQLite variable limit.
+    private const val MEDIA_BULK_QUERY_CHUNK = 500
     private const val UNPREFETCHED_GEOMETRY_WAIT_MS = 80L
     private const val LATE_GEOMETRY_WAIT_MS = 2_000L
 

@@ -156,7 +156,6 @@ data class JellyfinUiState(
   val musicArtists: List<JellyfinItem> = emptyList(),
   val musicAlbums: List<JellyfinItem> = emptyList(),
   val musicTracks: List<JellyfinItem> = emptyList(),
-  val musicGenres: List<JellyfinItem> = emptyList(),
   val isMusicLoading: Boolean = false,
   // Detail Sheet State
   val detailItem: JellyfinItem? = null,
@@ -3067,6 +3066,7 @@ class JellyfinViewModel(
               } else {
                 state.detailItem
               },
+            detailEpisodes = updateList(state.detailEpisodes),
           )
         }
       }

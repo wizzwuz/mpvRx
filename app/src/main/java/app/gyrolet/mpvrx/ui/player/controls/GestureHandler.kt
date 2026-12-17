@@ -51,9 +51,9 @@ import app.gyrolet.mpvrx.ui.player.SubtitleGestureRegion
 import app.gyrolet.mpvrx.ui.player.SubtitleGestureTarget
 import app.gyrolet.mpvrx.ui.player.draggedSubtitlePosition
 import app.gyrolet.mpvrx.ui.player.findSubtitleGestureTarget
+import app.gyrolet.mpvrx.ui.player.getCachedTrackSelectionId
 import app.gyrolet.mpvrx.ui.player.getSubtitleGestureRegion
-import app.gyrolet.mpvrx.ui.player.getTrackSelectionId
-import app.gyrolet.mpvrx.ui.player.isSecondarySubtitleActive
+import app.gyrolet.mpvrx.ui.player.isSecondarySubtitleActiveCached
 import app.gyrolet.mpvrx.ui.player.nearestVideoZoomStop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -114,33 +114,59 @@ fun GestureHandler(
   val currentTopTapExclusionZonePx by rememberUpdatedState(topTapExclusionZonePx)
   val currentBottomTapExclusionZonePx by rememberUpdatedState(bottomTapExclusionZonePx)
   val subtitleTracks by viewModel.subtitleTracks.collectAsState(emptyList())
+  // Register every property the touch handlers read, once, so their observer-fed caches stay
+  // populated. Pointer handlers below must only read those caches: a synchronous native read on
+  // a touch can fault inside libmpv while the video output is being reconfigured (HDR toggle on
+  // some Samsung devices, #1134).
+  remember {
+    PlaybackSession.propInt["sid"]
+    PlaybackSession.propInt["secondary-sid"]
+    PlaybackSession.propBoolean["sub-visibility"]
+    PlaybackSession.propBoolean["secondary-sub-visibility"]
+    PlaybackSession.propFloat["sub-pos"]
+    PlaybackSession.propFloat["secondary-sub-pos"]
+    PlaybackSession.propFloat["sub-scale"]
+    PlaybackSession.propFloat["secondary-sub-scale"]
+    PlaybackSession.propDouble["video-params/aspect"]
+    PlaybackSession.propString["sub-scale-by-window"]
+    PlaybackSession.propString["sub-scale-with-window"]
+    PlaybackSession.propString["sub-text"]
+    PlaybackSession.propString["secondary-sub-text"]
+    PlaybackSession.propInt["sub-font-size"]
+    PlaybackSession.propInt["sub-margin-x"]
+    PlaybackSession.propInt["sub-margin-y"]
+    PlaybackSession.propString["sub-ass-override"]
+    PlaybackSession.propString["secondary-sub-ass-override"]
+    PlaybackSession.propString["sub-use-margins"]
+    Unit
+  }
   // Pointer handlers outlive recomposition; always resolve against the current tracks.
   val subtitleRegions by rememberUpdatedState<(Float, Float) -> List<SubtitleGestureRegion>> { width, height ->
     SubtitleGestureTarget.entries.mapNotNull { target ->
-      val track = subtitleTracks.find { it.id == getTrackSelectionId(target.selectionProperty) }
+      val track = subtitleTracks.find { it.id == getCachedTrackSelectionId(target.selectionProperty) }
       val isAss = track?.codec?.let { it.contains("ass", true) || it.contains("ssa", true) } == true
       val preserveAssLayout =
         isAss &&
-          PlaybackSession.getPropertyString("${target.prefix}-ass-override") != "force"
+          PlaybackSession.getCachedPropertyString("${target.prefix}-ass-override") != "force"
       getSubtitleGestureRegion(
         target,
         width,
         height,
-        preserveAssLayout || PlaybackSession.getPropertyString("sub-use-margins") == "no",
+        preserveAssLayout || PlaybackSession.getCachedPropertyString("sub-use-margins") == "no",
       )
     }
   }
 
   val primarySubtitleDragRegion by rememberUpdatedState<(Float, Float) -> SubtitleGestureRegion?> { width, height ->
     val target = SubtitleGestureTarget.Primary
-    val track = subtitleTracks.find { it.id == getTrackSelectionId(target.selectionProperty) }
+    val track = subtitleTracks.find { it.id == getCachedTrackSelectionId(target.selectionProperty) }
     val isAss = track?.codec?.let { it.contains("ass", true) || it.contains("ssa", true) } == true
-    val preserveAssLayout = isAss && PlaybackSession.getPropertyString("sub-ass-override") != "force"
+    val preserveAssLayout = isAss && PlaybackSession.getCachedPropertyString("sub-ass-override") != "force"
     getSubtitleGestureRegion(
       target,
       width,
       height,
-      preserveAssLayout || PlaybackSession.getPropertyString("sub-use-margins") == "no",
+      preserveAssLayout || PlaybackSession.getCachedPropertyString("sub-use-margins") == "no",
       includeWhenTextEmpty = true,
     )?.takeUnless { MpvConfigOverridePolicy.isOwnedByMpvConf("sub-pos") }
   }
@@ -157,6 +183,7 @@ fun GestureHandler(
   val statisticsPage by PlaybackSession.visibleStatisticsPage.collectAsState()
   val statisticsScrolling = statisticsPage in PlaybackSession.scrollableStatisticsPages
   val currentExternalPanelShown by rememberUpdatedState(externalPanelShown)
+  val currentAnyPanelShown by rememberUpdatedState(anyPanelShown)
 
   // Panels may allow ordinary playback gestures, but the playlist must never replace them.
   fun isPlaylistSwipeBlocked() =
@@ -167,7 +194,6 @@ fun GestureHandler(
   val duration by PlaybackSession.propInt["duration"].collectAsState()
   val position by PlaybackSession.propInt["time-pos"].collectAsState()
   val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsState()
-  val controlsShown by viewModel.controlsShown.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
   val seekState by viewModel.seekState.collectAsState()
   val seekAmount = seekState.amount
@@ -322,15 +348,15 @@ fun GestureHandler(
     region: String,
     inExclusionZone: Boolean,
   ) {
-    if (anyPanelShown) {
+    if (currentAnyPanelShown) {
       viewModel.pauseUnpause()
       return
     }
-    if (areControlsLocked) {
+    if (viewModel.areControlsLocked.value) {
       viewModel.showControls()
       return
     }
-    if (controlsShown) {
+    if (viewModel.controlsShown.value) {
       viewModel.hideControls()
       return
     }
@@ -533,7 +559,6 @@ fun GestureHandler(
         reverseDoubleTap,
         useSingleTapForLeftRight,
         useSingleTapForCenter,
-        controlsShown,
         gesturePreferences,
         mediaGeneration,
       ) {
@@ -649,7 +674,7 @@ fun GestureHandler(
                 }
 
                 // If controls are currently shown, tapping outside controls immediately hides them
-                if (controlsShown && !anyPanelShown && !isDrag && !wasConsumedByTapGesture) {
+                if (viewModel.controlsShown.value && !currentAnyPanelShown && !isDrag && !wasConsumedByTapGesture) {
                   viewModel.hideControls()
                   singleTapJob?.cancel()
                   singleTapJob = null
@@ -815,7 +840,7 @@ fun GestureHandler(
                     val isLeftImmediate = region == "left" && useSingleTapForLeftRight && !hasLeftDoubleTap
                     val isRightImmediate = region == "right" && useSingleTapForLeftRight && !hasRightDoubleTap
 
-                    if ((inExclusionZone && !anyPanelShown) || isCenterImmediate || isLeftImmediate || isRightImmediate) {
+                    if ((inExclusionZone && !currentAnyPanelShown) || isCenterImmediate || isLeftImmediate || isRightImmediate) {
                       executeSingleTapAction(region, inExclusionZone)
                       tapCount = 0
                       lastTapRegion = null
@@ -947,13 +972,13 @@ fun GestureHandler(
           var heldScaleChanged = false
           val secondaryTrackId =
             if (selectedSubtitle?.target == SubtitleGestureTarget.Primary && secondarySubPinchZoomEnabled) {
-              getTrackSelectionId("secondary-sid")
+              getCachedTrackSelectionId("secondary-sid")
             } else {
               0
             }
           var heldSecondaryScale =
             if (secondaryTrackId > 0) {
-              PlaybackSession.getPropertyFloat("secondary-sub-scale") ?: subtitlesPreferences.secondarySubScale.get()
+              PlaybackSession.getCachedPropertyFloat("secondary-sub-scale") ?: subtitlesPreferences.secondarySubScale.get()
             } else {
               1f
             }
@@ -1056,7 +1081,7 @@ fun GestureHandler(
                   pinchToZoomSubtitles &&
                   selected != null &&
                   PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                  getTrackSelectionId(selected.target.selectionProperty) == selected.trackId &&
+                  getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("${selected.target.prefix}-scale")
                 ) {
                   val firstPointerId = pressed[0].id.value
@@ -1084,7 +1109,7 @@ fun GestureHandler(
                           selected.target == SubtitleGestureTarget.Primary &&
                             secondarySubPinchZoomEnabled &&
                             secondaryTrackId > 0 &&
-                            getTrackSelectionId("secondary-sid") == secondaryTrackId &&
+                            getCachedTrackSelectionId("secondary-sid") == secondaryTrackId &&
                             !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                         if (linkSecondary) {
                           if (!linkedHighlightShown) {
@@ -1220,7 +1245,7 @@ fun GestureHandler(
                         }
                         "speed_control" -> {
                           dynamicSpeedStartX = currentPosition.x
-                          dynamicSpeedStartValue = PlaybackSession.getPropertyFloat("speed") ?: multipleSpeedGesture
+                          dynamicSpeedStartValue = PlaybackSession.getCachedPropertyFloat("speed") ?: multipleSpeedGesture
                         }
                         "vertical" -> {
                           if ((brightnessGesture || volumeGesture) && !isLongPressing) {
@@ -1325,7 +1350,7 @@ fun GestureHandler(
                           val selected = selectedSubtitle
                           if (selected != null &&
                             PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                            getTrackSelectionId(selected.target.selectionProperty) == selected.trackId
+                            getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId
                           ) {
                             // Lock the target for this entire touch, even if the tracks cross.
                             val newPosition =
@@ -1519,11 +1544,11 @@ fun GestureHandler(
             if (PlaybackSession.state.value.generation == subtitleGestureGeneration) {
               val selected = selectedSubtitle
               lastDraggedPosition?.let { position ->
-                if (selected != null && getTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
+                if (selected != null && getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
                   viewModel.persistSubtitleGesturePosition(selected.target, position)
                 }
               }
-              if (selected != null && getTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
+              if (selected != null && getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
                 if (heldScaleChanged &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("${selected.target.prefix}-scale")
                 ) {
@@ -1534,7 +1559,7 @@ fun GestureHandler(
                   }
                 }
                 if (heldSecondaryScaleChanged &&
-                  getTrackSelectionId("secondary-sid") == secondaryTrackId &&
+                  getCachedTrackSelectionId("secondary-sid") == secondaryTrackId &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                 ) {
                   subtitlesPreferences.secondarySubScale.set(heldSecondaryScale)
@@ -1662,13 +1687,13 @@ fun GestureHandler(
                     initialDist = dist.coerceAtLeast(1f)
                     lastCalculatedSubScale = initialSubScale
                     initialSecondarySubScale =
-                      PlaybackSession.getPropertyFloat("secondary-sub-scale")
+                      PlaybackSession.getCachedPropertyFloat("secondary-sub-scale")
                         ?: subtitlesPreferences.secondarySubScale.get()
                     lastCalculatedSecondarySubScale = initialSecondarySubScale
                     linkSecondaryScale =
                       selected.target == SubtitleGestureTarget.Primary &&
                       secondarySubPinchZoomEnabled &&
-                      isSecondarySubtitleActive() &&
+                      isSecondarySubtitleActiveCached() &&
                       !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                     // A linked pinch resizes both tracks, so keep both visible.
                     viewModel.setSubtitleGestureHighlight(true, selected.target.takeUnless { linkSecondaryScale })
@@ -1783,7 +1808,7 @@ fun GestureHandler(
             val stillSameTrack =
               selected != null &&
                 PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                getTrackSelectionId(selected.target.selectionProperty) == selected.trackId
+                getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId
             if (scaleChanged && stillSameTrack) {
               if (selectedSubtitle.target == SubtitleGestureTarget.Secondary) {
                 subtitlesPreferences.secondarySubScale.set(lastCalculatedSubScale)

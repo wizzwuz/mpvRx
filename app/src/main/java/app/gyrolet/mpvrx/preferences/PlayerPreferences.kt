@@ -118,6 +118,14 @@ class PlayerPreferences(
   val persistentStatusShowSpeed = preferenceStore.getBoolean("persistent_status_show_speed", true)
   val persistentStatusMicroBattery = preferenceStore.getBoolean("persistent_status_micro_battery", true)
   val persistentStatusProgressLine = preferenceStore.getBoolean("persistent_status_progress_line", false)
+  /**
+   * Snapshot of the queue that was actually playing most recently (first line = current index,
+   * then one item URI per line). The last-played FAB resume restores its queue from here, so a
+   * song last played from a folder resumes with that folder's queue and one played from the
+   * all-songs list resumes with the full list (#1127), instead of always guessing.
+   */
+  val lastPlaybackQueueSnapshot = preferenceStore.getString("last_playback_queue_snapshot", "")
+
   val showSystemStatusBar = preferenceStore.getBoolean("show_system_status_bar")
   val showSystemNavigationBar = preferenceStore.getBoolean("show_system_navigation_bar")
   val safeAreaWindow = preferenceStore.getBoolean("safe_area_window", false)
@@ -172,7 +180,29 @@ class PlayerPreferences(
   val customOutroKeywords = preferenceStore.getString("custom_outro_keywords", "")
 
   val repeatMode = preferenceStore.getEnum("repeat_mode", RepeatMode.OFF)
+  val audioRepeatMode = preferenceStore.getEnum("repeat_mode_audio", RepeatMode.OFF)
+  val videoRepeatMode = preferenceStore.getEnum("repeat_mode_video", RepeatMode.OFF)
   val shuffleEnabled = preferenceStore.getBoolean("shuffle_enabled", false)
+  val audioShuffleEnabled = preferenceStore.getBoolean("shuffle_enabled_audio", false)
+  val videoShuffleEnabled = preferenceStore.getBoolean("shuffle_enabled_video", false)
+
+  val playbackNotificationMode = preferenceStore.getEnum("playback_notification_mode", PlaybackNotificationMode.All)
+
+  // The media notification's buttons beside its playback controls, one pair per kind of media.
+  val musicNotificationButtons =
+    preferenceStore.getNotificationButtonSlots("music", NotificationButton.RepeatShuffle, NotificationButton.Close)
+  val videoNotificationButtons =
+    preferenceStore.getNotificationButtonSlots("video", NotificationButton.None, NotificationButton.Close)
+  val audiobookNotificationButtons =
+    preferenceStore.getNotificationButtonSlots("audiobook", NotificationButton.None, NotificationButton.Close)
+  val notificationSeekSeconds = preferenceStore.getInt("notification_seek_seconds", DEFAULT_NOTIFICATION_SEEK_SECONDS)
+
+  fun notificationButtons(profile: NotificationButtonProfile): NotificationButtonSlots =
+    when (profile) {
+      NotificationButtonProfile.Music -> musicNotificationButtons
+      NotificationButtonProfile.Video -> videoNotificationButtons
+      NotificationButtonProfile.Audiobook -> audiobookNotificationButtons
+    }
 
   // New: autoplay next video when current file ends
   val autoplayNextVideo = preferenceStore.getBoolean("autoplay_next_video", true)
@@ -463,6 +493,17 @@ class PlayerPreferences(
       if (!pipOnBack.isSet()) pipOnBack.set(!pipOnHomeGestureOnly.get())
       pipOnHomeGestureOnly.delete()
     }
+
+    // Versions before per-kind shuffle stored a single flag. Seed each kind from it once; a
+    // per-kind value that already exists (including one restored from a backup) always wins.
+    val legacyShuffle = shuffleEnabled.get()
+    if (!audioShuffleEnabled.isSet()) audioShuffleEnabled.set(legacyShuffle)
+    if (!videoShuffleEnabled.isSet()) videoShuffleEnabled.set(legacyShuffle)
+
+    // Same seeding for repeat: versions before per-kind repeat stored a single mode.
+    val legacyRepeat = repeatMode.get()
+    if (!audioRepeatMode.isSet()) audioRepeatMode.set(legacyRepeat)
+    if (!videoRepeatMode.isSet()) videoRepeatMode.set(legacyRepeat)
   }
 
   companion object {

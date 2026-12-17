@@ -1264,6 +1264,15 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
+          titleRes = R.string.pref_audio_skip_silence_title,
+          summaryRes = R.string.pref_audio_skip_silence_summary,
+          keywords = listOf("skip", "silence", "trim", "pause", "podcast", "audiobook", "audio"),
+          category = "Audio",
+          screen = AudioPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
           titleRes = R.string.pref_audio_volume_normalization_title,
           summaryRes = R.string.pref_audio_volume_normalization_summary,
           keywords = listOf("volume", "normalization", "loudness", "audio", "sound"),
@@ -1282,9 +1291,27 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
+          titleRes = R.string.pref_audio_keep_on_task_removed_title,
+          summaryRes = R.string.pref_audio_keep_on_task_removed_summary,
+          keywords = listOf("music", "audiobook", "recents", "background", "kill", "task removed", "swipe away"),
+          category = "Audio",
+          screen = AudioPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
           titleRes = R.string.pref_autoplay_next_audio_title,
           summaryRes = R.string.pref_autoplay_next_audio_summary,
           keywords = listOf("autoplay", "next", "audio", "music", "advance", "continuous"),
+          category = "Audio",
+          screen = AudioPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_audio_crossfade_title,
+          summaryRes = R.string.pref_audio_crossfade_summary,
+          keywords = listOf("crossfade", "fade", "blend", "transition", "gapless", "music", "song"),
           category = "Audio",
           screen = AudioPreferencesScreen,
         ),
@@ -1305,6 +1332,72 @@ object SearchablePreferences {
           keywords = listOf("background", "playback", "video", "back", "button", "close", "keep playing"),
           category = "Player",
           screen = PlayerPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_playback_notification_title,
+          summaryRes = R.string.pref_playback_notification_summary,
+          keywords =
+            listOf(
+              "notification",
+              "media controls",
+              "lock screen",
+              "hide",
+              "buttons",
+              "rewind",
+              "forward",
+              "speed",
+              "favorite",
+              "chapter",
+              "close",
+            ),
+          category = "Player",
+          screen = PlayerPreferencesScreen,
+        ),
+      )
+      addSearchEntries(
+        category = "Player",
+        screen = PlaybackNotificationPreferencesScreen,
+        anchorItemIndex = 0,
+        SearchEntrySpec(
+          R.string.pref_notification_visibility_title,
+          listOf(
+            "notification",
+            "hide notification",
+            "no notification",
+            "turn off notification",
+            "media controls",
+            "audio",
+            "video",
+          ),
+        ),
+      )
+      addSearchEntries(
+        category = "Player",
+        screen = PlaybackNotificationPreferencesScreen,
+        anchorItemIndex = 3,
+        SearchEntrySpec(
+          R.string.pref_notification_buttons_left,
+          listOf("notification", "button", "left", "media controls"),
+        ),
+      )
+      addSearchEntries(
+        category = "Player",
+        screen = PlaybackNotificationPreferencesScreen,
+        anchorItemIndex = 4,
+        SearchEntrySpec(
+          R.string.pref_notification_buttons_right,
+          listOf("notification", "button", "right", "media controls"),
+        ),
+      )
+      addSearchEntries(
+        category = "Player",
+        screen = PlaybackNotificationPreferencesScreen,
+        anchorItemIndex = 5,
+        SearchEntrySpec(
+          R.string.pref_notification_buttons_seek_step,
+          listOf("notification", "rewind", "forward", "seek", "skip", "seconds"),
         ),
       )
       add(

@@ -72,7 +72,6 @@ import app.gyrolet.mpvrx.ui.player.anime4k.applyAnime4KStabilityOptions
 import app.gyrolet.mpvrx.ui.player.anime4k.clearAnime4KShaders
 import app.gyrolet.mpvrx.ui.player.anime4k.selectRuntimeStableAnime4K
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.toColorHexString
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioPropertyItem
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.EQ_MAX_DB
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.EQ_MIN_DB
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.EQ_TONE_STEPS
@@ -565,7 +564,6 @@ class PlayerViewModel(
         )
       },
     )
-  val introDbStatus: StateFlow<IntroDbStatus> = _introDbStatus.asStateFlow()
 
   // Media Search / Autocomplete
   private val _mediaSearchResults =
@@ -1257,8 +1255,57 @@ class PlayerViewModel(
     }
   }
 
-  // Audio player UI state
-  val albumArtBounds = MutableStateFlow<android.graphics.Rect?>(null)
+  internal suspend fun resolveMusicBestPart(
+    generation: Long,
+    durationMs: Long,
+  ): MusicBestPart? {
+    val session = PlaybackSession.state.value
+    if (!canJumpToBestPart(session, generation)) return null
+    val item = session.currentItem ?: return null
+    val videoId =
+      if (app.gyrolet.mpvrx.BuildConfig.ENABLE_YTDLP && HttpUtils.isYouTubeUrl(item.originalUri)) {
+        HttpUtils.extractYouTubeVideoId(Uri.parse(item.originalUri))
+      } else {
+        null
+      }
+    val replayStart =
+      videoId?.let {
+        app.gyrolet.mpvrx.data.lyrics.providers
+          .fetchYouTubeReplayPeak(it, durationMs)
+      }
+    if (!canJumpToBestPart(PlaybackSession.state.value, generation)) return null
+    val lyrics = lyricsUiState.value.takeIf { lyricsStateGeneration == generation }
+    val timed =
+      lyrics
+        ?.lyrics
+        ?.takeUnless { it.timing() == app.gyrolet.mpvrx.domain.lyrics.LyricsTiming.PLAIN }
+        ?.synced
+        .orEmpty()
+    return chooseMusicBestPart(durationMs, timed, lyrics?.syncOffsetMs ?: 0, replayStart)
+  }
+
+  internal fun jumpToBestPart(
+    generation: Long,
+    bestPart: MusicBestPart,
+  ): Boolean {
+    if (!canJumpToBestPart(PlaybackSession.state.value, generation) ||
+      PlaybackSession.propBoolean["seekable"].value != true
+    ) {
+      return false
+    }
+    seekAudioTo(bestPart.timeMs / 1_000f)
+    return true
+  }
+
+  private fun canJumpToBestPart(
+    session: PlaybackSessionState,
+    generation: Long,
+  ): Boolean =
+    session.generation == generation &&
+      (session.phase == PlaybackPhase.READY || session.phase == PlaybackPhase.BACKGROUND) &&
+      session.currentItem?.let { it.audiobook == null } == true &&
+      !isLiveMedia.value &&
+      (_abLoopState.value.a == null || _abLoopState.value.b == null)
 
   // The style and artwork/visualizer display choice are persisted via audioPreferences.
   val showVisualizerInAudioPlayer = MutableStateFlow(audioPreferences.showAudioVisualizer.get())
@@ -2267,150 +2314,6 @@ class PlayerViewModel(
     return true
   }
 
-  suspend fun getAudioPropertiesData(): List<AudioPropertyItem> =
-    withContext(Dispatchers.IO) {
-      val session = PlaybackSession.state.value
-      val tracks = audioTracks.value
-
-      fun MutableList<AudioPropertyItem>.addProperty(
-        @androidx.annotation.StringRes label: Int,
-        value: String?,
-      ) {
-        value?.trim()?.takeIf(String::isNotEmpty)?.let {
-          add(AudioPropertyItem(appContext.getString(label), it))
-        }
-      }
-
-      val snapshot =
-        PlaybackSession.readLoadedMedia(session.generation) { reader ->
-          fun tag(vararg names: String): String? {
-            for (name in names) {
-              val lower = name.lowercase(java.util.Locale.ROOT)
-              val variants =
-                setOf(
-                  name,
-                  lower,
-                  name.uppercase(java.util.Locale.ROOT),
-                  lower.replaceFirstChar { it.uppercase() },
-                )
-              for (key in variants) {
-                reader
-                  .string("metadata/by-key/$key")
-                  ?.trim()
-                  ?.takeIf(String::isNotEmpty)
-                  ?.let { return it }
-              }
-            }
-            return null
-          }
-
-          val path =
-            session.currentItem?.originalUri?.takeIf(String::isNotBlank)
-              ?: reader.string("path")?.takeIf(String::isNotBlank)
-              ?: reader.string("stream-open-filename").orEmpty()
-          val track = tracks.firstOrNull(TrackNode::isSelected)
-          val codec = reader.string("current-tracks/audio/codec")?.takeIf(String::isNotBlank) ?: track?.codec
-          val sampleRate =
-            track?.demuxSampleRate?.toInt()?.takeIf { it > 0 }
-              ?: reader.int("audio-params/samplerate")?.takeIf { it > 0 }
-          val format =
-            resolveAudioFormatInfo(
-              codec = codec,
-              profile = reader.string("current-tracks/audio/codec-profile") ?: track?.codecProfile,
-              sampleRate = sampleRate,
-              bitsPerSample =
-                if (tracks.size <=
-                  1
-                ) {
-                  tag("bits_per_sample", "bits_per_raw_sample", "bit_depth")
-                } else {
-                  null
-                },
-              bitrate = track?.effectiveBitrate,
-              trackMetadata = track?.metadata,
-            )
-          val channelCount = reader.int("audio-params/channel-count")?.takeIf { it > 0 }
-          val channelLayout =
-            reader.string("audio-params/hr-channels")?.takeIf(String::isNotBlank)
-              ?: reader.string("audio-params/channels")?.takeIf(String::isNotBlank)
-              ?: channelCount?.let {
-                appContext.resources.getQuantityString(
-                  R.plurals.audio_info_channel_count,
-                  it,
-                  it,
-                )
-              }
-          val properties =
-            buildList {
-              addProperty(
-                R.string.audio_info_track_title,
-                tag("title") ?: session.currentItem?.title?.takeIf(String::isNotBlank) ?: reader.string("media-title"),
-              )
-              addProperty(R.string.audio_info_artist, tag("artist") ?: session.currentItem?.artist)
-              addProperty(R.string.audio_info_album, tag("album"))
-              addProperty(
-                R.string.audio_info_album_artist,
-                tag("album_artist", "albumartist", "AlbumArtist", "album artist"),
-              )
-              addProperty(R.string.audio_info_genre, tag("genre"))
-              addProperty(R.string.audio_info_composer, tag("composer"))
-              addProperty(R.string.audio_info_date, tag("date", "year"))
-              addProperty(R.string.audio_info_track_number, tag("track", "tracknumber", "track_number"))
-              addProperty(R.string.audio_info_disc_number, tag("disc", "discnumber", "disc_number", "disk"))
-              addProperty(R.string.audio_info_isrc, tag("isrc"))
-              addProperty(R.string.audio_info_label, tag("label", "publisher", "organization", "record_label"))
-              addProperty(R.string.audio_info_copyright, tag("copyright"))
-              addProperty(
-                R.string.media_info_stat_format,
-                path.fileExtension().takeIf(String::isNotBlank)?.uppercase(java.util.Locale.ROOT)
-                  ?: reader.string("file-format")?.uppercase(java.util.Locale.ROOT),
-              )
-              addProperty(R.string.audio_info_codec, format?.codecLabel ?: codec?.uppercase(java.util.Locale.ROOT))
-              addProperty(
-                R.string.media_info_stat_sample_rate,
-                sampleRate?.let { String.format(java.util.Locale.US, "%.1f kHz", it / 1000.0) },
-              )
-              addProperty(R.string.media_info_stat_bit_depth, format?.sourceBitDepth?.let { "$it-bit" })
-              addProperty(R.string.ui_bitrate, format?.bitrate?.let { "${it / 1000} kbps" })
-              addProperty(R.string.media_info_stat_channels, channelLayout)
-            }
-          path to properties
-        } ?: return@withContext emptyList()
-
-      val (path, properties) = snapshot
-      val fileSize =
-        if (path.isNotBlank()) {
-          try {
-            val uri = Uri.parse(path)
-            when (uri.scheme?.lowercase(java.util.Locale.ROOT)) {
-              null, "" -> java.io.File(path).length()
-              "file" -> uri.path?.let { java.io.File(it).length() }
-              "content" -> appContext.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
-              else -> null
-            }?.takeIf { it > 0 }
-          } catch (error: java.io.IOException) {
-            Log.w(TAG, "Unable to read the audio source size.", error)
-            null
-          } catch (error: SecurityException) {
-            Log.w(TAG, "Audio source size permission is unavailable.", error)
-            null
-          }
-        } else {
-          null
-        }
-      buildList {
-        addAll(properties)
-        addProperty(
-          R.string.ui_file_size,
-          fileSize?.let {
-            android.text.format.Formatter
-              .formatFileSize(appContext, it)
-          },
-        )
-        addProperty(R.string.media_info_file_path, path)
-      }
-    }
-
   // Audio state
   val maxVolume =
     (
@@ -2662,7 +2565,6 @@ class PlayerViewModel(
   var currentMediaTitle: String = ""
   private var lastAutoSelectedMediaTitle: String? = null
   private val _videoHash = MutableStateFlow<String?>(null)
-  val videoHash: StateFlow<String?> = _videoHash.asStateFlow()
   private var videoHashJob: Job? = null
 
   @Volatile
@@ -2723,8 +2625,21 @@ class PlayerViewModel(
   private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
   val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
 
+  // Separate repeat memory per media kind: audio and video remember their own repeat mode
+  // (off, repeat one, or repeat all) instead of sharing the last mode either kind used.
+  private val _audioRepeatMode = MutableStateFlow(RepeatMode.OFF)
+  val audioRepeatMode: StateFlow<RepeatMode> = _audioRepeatMode.asStateFlow()
+  private val _videoRepeatMode = MutableStateFlow(RepeatMode.OFF)
+  val videoRepeatMode: StateFlow<RepeatMode> = _videoRepeatMode.asStateFlow()
+
   private val _shuffleEnabled = MutableStateFlow(false)
   val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+
+  // Separate shuffle memory per media kind: audio and video remember their own shuffle state.
+  private val _audioShuffleEnabled = MutableStateFlow(false)
+  val audioShuffleEnabled: StateFlow<Boolean> = _audioShuffleEnabled.asStateFlow()
+  private val _videoShuffleEnabled = MutableStateFlow(false)
+  val videoShuffleEnabled: StateFlow<Boolean> = _videoShuffleEnabled.asStateFlow()
 
   // A-B Loop state — combined for atomic updates
   data class ABLoopState(
@@ -2845,7 +2760,6 @@ class PlayerViewModel(
   @Volatile private var thermalHeadroom: Float = 1.0f
 
   private val _isAmbientBatterySaver = MutableStateFlow(playerPreferences.ambientBatterySaver.get())
-  val isAmbientBatterySaver: StateFlow<Boolean> = _isAmbientBatterySaver.asStateFlow()
   private var ambientWasOnBattery = false
   private var ambientPreBatterySaverSamples: Int = 18
   private var ambientPreBatterySaverRadius: Float = 0.18f
@@ -3230,11 +3144,133 @@ class PlayerViewModel(
       val queue = PlaybackSession.queue.value
       _repeatMode.value = queue.repeatMode
       _shuffleEnabled.value = queue.shuffleEnabled
+      // Seed both kinds from the queue too: the per-kind collector below must not read the default
+      // `false` and silently turn shuffle off on an already-shuffled queue.
+      _audioShuffleEnabled.value = queue.shuffleEnabled
+      _videoShuffleEnabled.value = queue.shuffleEnabled
+      _audioRepeatMode.value = queue.repeatMode
+      _videoRepeatMode.value = queue.repeatMode
     } else {
       _repeatMode.value = playerPreferences.repeatMode.get()
+      _audioRepeatMode.value = playerPreferences.audioRepeatMode.get()
+      _videoRepeatMode.value = playerPreferences.videoRepeatMode.get()
       _shuffleEnabled.value = playerPreferences.shuffleEnabled.get()
+      _audioShuffleEnabled.value = playerPreferences.audioShuffleEnabled.get()
+      _videoShuffleEnabled.value = playerPreferences.videoShuffleEnabled.get()
       PlaybackSession.setRepeatMode(_repeatMode.value)
       PlaybackSession.setShuffleEnabled(_shuffleEnabled.value)
+    }
+
+    // Keep the effective shuffle flag in sync with the current media kind's remembered shuffle so
+    // the toggle reflects audio vs. video shuffle independently. The same collector adopts queue
+    // changes made outside this ViewModel (notification, widget and media-session controls).
+    viewModelScope.launch(playbackStateDispatcher) {
+      var lastKind: DeclaredPlaybackMediaKind? = null
+      var lastWasAudiobook = false
+      PlaybackSession.queue
+        .map {
+          val item = it.currentItem
+          Triple(
+            item?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN,
+            item?.audiobook != null,
+            it.shuffleEnabled,
+          )
+        }.distinctUntilChanged()
+        .collect { (kind, isAudiobook, shuffling) ->
+          val scopeChanged = kind != lastKind || isAudiobook != lastWasAudiobook
+          lastKind = kind
+          lastWasAudiobook = isAudiobook
+          when {
+            isAudiobook -> {
+              // Audiobooks never shuffle. Their queue starts shuffled off; adopting that value
+              // must not overwrite the remembered music shuffle.
+              if (_shuffleEnabled.value) _shuffleEnabled.value = false
+              if (shuffling) PlaybackSession.setShuffleEnabled(false)
+            }
+            kind == DeclaredPlaybackMediaKind.UNKNOWN -> {
+              if (_shuffleEnabled.value != shuffling) _shuffleEnabled.value = shuffling
+            }
+            else -> {
+              val remembered =
+                if (kind == DeclaredPlaybackMediaKind.AUDIO) {
+                  _audioShuffleEnabled
+                } else {
+                  _videoShuffleEnabled
+                }
+              if (scopeChanged && !hostedInBrowser) {
+                // A new media kind restores its own remembered shuffle.
+                if (_shuffleEnabled.value != remembered.value) {
+                  _shuffleEnabled.value = remembered.value
+                }
+                if (shuffling != remembered.value) {
+                  PlaybackSession.setShuffleEnabled(remembered.value)
+                }
+              } else {
+                // The queue is authoritative for the current kind. This keeps the per-kind state
+                // current when a notification or media control toggles shuffle, and mirrors the
+                // service for the browser-hosted sheet.
+                if (remembered.value != shuffling) remembered.value = shuffling
+                if (_shuffleEnabled.value != shuffling) _shuffleEnabled.value = shuffling
+              }
+            }
+          }
+        }
+    }
+
+    // Keep the effective repeat mode in sync with the current media kind's remembered repeat, the
+    // same way the shuffle collector above handles shuffle. The same collector adopts queue
+    // changes made outside this ViewModel (notification, widget and media-session controls).
+    viewModelScope.launch(playbackStateDispatcher) {
+      var lastKind: DeclaredPlaybackMediaKind? = null
+      var lastWasAudiobook = false
+      PlaybackSession.queue
+        .map {
+          val item = it.currentItem
+          Triple(
+            item?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN,
+            item?.audiobook != null,
+            it.repeatMode,
+          )
+        }.distinctUntilChanged()
+        .collect { (kind, isAudiobook, repeating) ->
+          val scopeChanged = kind != lastKind || isAudiobook != lastWasAudiobook
+          lastKind = kind
+          lastWasAudiobook = isAudiobook
+          when {
+            isAudiobook -> {
+              // Audiobooks never repeat. Their queue starts repeat-off; adopting that value must
+              // not overwrite the remembered music/video repeat modes.
+              if (_repeatMode.value != RepeatMode.OFF) _repeatMode.value = RepeatMode.OFF
+              if (repeating != RepeatMode.OFF) PlaybackSession.setRepeatMode(RepeatMode.OFF)
+            }
+            kind == DeclaredPlaybackMediaKind.UNKNOWN -> {
+              if (_repeatMode.value != repeating) _repeatMode.value = repeating
+            }
+            else -> {
+              val remembered =
+                if (kind == DeclaredPlaybackMediaKind.AUDIO) {
+                  _audioRepeatMode
+                } else {
+                  _videoRepeatMode
+                }
+              if (scopeChanged && !hostedInBrowser) {
+                // A new media kind restores its own remembered repeat mode.
+                if (_repeatMode.value != remembered.value) {
+                  _repeatMode.value = remembered.value
+                }
+                if (repeating != remembered.value) {
+                  PlaybackSession.setRepeatMode(remembered.value)
+                }
+              } else {
+                // The queue is authoritative for the current kind. This keeps the per-kind state
+                // current when a notification or media control changes repeat, and mirrors the
+                // service for the browser-hosted sheet.
+                if (remembered.value != repeating) remembered.value = repeating
+                if (_repeatMode.value != repeating) _repeatMode.value = repeating
+              }
+            }
+          }
+        }
     }
 
     // Observe volume boost cap changes to enforce limits dynamically (in PiP)
@@ -5857,6 +5893,11 @@ class PlayerViewModel(
       subtitlesPreferences.autoEnableSubtitles.set(true)
     }
 
+    // This pick was made by hand, so it is marked as manual (the resulting pair, with 0 for
+    // an off slot): the persisted record keeps the automatic preferred-language selection
+    // from overriding it on the next open. Subtitle counterpart of the mark in
+    // selectAudioTrack. Automatic changes never mark.
+    markManualSubtitleSelection()
     syncSubtitleLayout()
   }
 
@@ -5866,7 +5907,28 @@ class PlayerViewModel(
     if (!subtitlesPreferences.autoEnableSubtitles.get()) {
       subtitlesPreferences.autoEnableSubtitles.set(true)
     }
+    markManualSubtitleSelection()
     syncSubtitleLayout()
+  }
+
+  /** Turns subtitles off by hand for this file; the next state save records it as manual off. */
+  fun disableSubtitles() {
+    setTrackSelectionId("sid", null)
+    setTrackSelectionId("secondary-sid", null)
+    subtitlesPreferences.autoEnableSubtitles.set(false)
+    markManualSubtitleSelection()
+  }
+
+  private fun markManualSubtitleSelection() {
+    val identifier =
+      PlaybackSession.state.value.currentItem
+        ?.stableId
+        .orEmpty()
+    ManualSubtitleSelectionTracker.mark(
+      identifier,
+      getTrackSelectionId("sid").coerceAtLeast(0),
+      getTrackSelectionId("secondary-sid").coerceAtLeast(0),
+    )
   }
 
   fun isSubtitleSelected(id: Int): Boolean {
@@ -6194,7 +6256,7 @@ class PlayerViewModel(
           }
           // Releasing within one step of the last live seek would only replay its decode and freeze the picture.
           // A release at the end always seeks: the live step landed on a keyframe before it.
-          val needsSeek =
+          var needsSeek =
             seek.target.isFinite() &&
               (
                 seek.toEnd ||
@@ -6204,7 +6266,19 @@ class PlayerViewModel(
                     seek.target - lastSent,
                   ) >= SCRUB_SEEK_STEP_SECONDS
               )
+          if (!needsSeek && seek.isFinal) {
+            // The last live seek was requested within one step of the release target, but where
+            // mpv actually landed can be further away. Wait for that seek to settle and compare
+            // against the landed position, not the requested one, so skipping the release seek
+            // only happens when playback really is already at the target.
+            awaitScrubSeekSettled(seek.serial)
+            val landed = PlaybackSession.getPropertyDouble("time-pos")
+            needsSeek = landed == null || abs(seek.target - landed) >= SCRUB_SEEK_STEP_SECONDS
+          }
           // Unlike setting time-pos, `seek` lets mpv show a frame from each spot before taking the next one.
+          // Explicit `exact` overrides the hr-seek preference (precise seeking off): live scrub
+          // steps must land on the requested position, otherwise consecutive slow-scrub steps
+          // inside one GOP all snap to the same keyframe and repeat the identical frame.
           // A seek from another path voids this one; that check runs under the native lock, so this
           // seek can never land after it. A newer scrub target merely follows this one.
           val sent =
@@ -6223,7 +6297,7 @@ class PlayerViewModel(
                   { seek.epoch == scrubEpoch.get() },
                   "seek",
                   seek.target.toString(),
-                  "absolute",
+                  "absolute+exact",
                 )
               }
           if (sent) lastSent = seek.target
@@ -6405,11 +6479,13 @@ class PlayerViewModel(
     changeVolumeTo(currentSystemVolume + change, showUi)
   }
 
-  fun changeVolumePercentTo(volumePercent: Int) {
+  fun changeVolumePercentTo(
+    volumePercent: Int,
+    showUi: Boolean = audioLayoutShown() ?: isAudioOnly.value,
+  ) {
     val newPercent = volumePercent.coerceIn(0, 100)
     val newVolume = percentToSystemVolume(newPercent)
-    // The music player has no volume slider of its own; the video player shows one.
-    val flags = if (audioLayoutShown() ?: isAudioOnly.value) AudioManager.FLAG_SHOW_UI else 0
+    val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
     (
       appContext.getSystemService(
         Context.AUDIO_SERVICE,
@@ -7015,9 +7091,9 @@ class PlayerViewModel(
     }
   }
 
-  fun handleMediaPrevious() {
+  fun handleMediaPrevious(useQueue: Boolean = false) {
     when (gesturePreferences.mediaPreviousGesture.get()) {
-      SingleActionGesture.Seek -> leftSeek()
+      SingleActionGesture.Seek -> if (useQueue) playPrevious() else leftSeek()
       SingleActionGesture.PlayPause -> pauseUnpause()
       SingleActionGesture.Custom ->
         viewModelScope.launch(Dispatchers.IO) {
@@ -7027,9 +7103,14 @@ class PlayerViewModel(
     }
   }
 
-  fun handleMediaPlayPause() {
+  fun handleMediaPlayPause(shouldPlay: Boolean? = null) {
     when (gesturePreferences.mediaPlayGesture.get()) {
-      SingleActionGesture.PlayPause -> pauseUnpause()
+      SingleActionGesture.PlayPause ->
+        when (shouldPlay) {
+          true -> unpause()
+          false -> pause()
+          null -> pauseUnpause()
+        }
       SingleActionGesture.Custom ->
         viewModelScope.launch(Dispatchers.IO) {
           PlaybackSession.command("keypress", CustomKeyCodes.MediaPlay.keyCode)
@@ -7040,9 +7121,9 @@ class PlayerViewModel(
     }
   }
 
-  fun handleMediaNext() {
+  fun handleMediaNext(useQueue: Boolean = false) {
     when (gesturePreferences.mediaNextGesture.get()) {
-      SingleActionGesture.Seek -> rightSeek()
+      SingleActionGesture.Seek -> if (useQueue) playNext() else rightSeek()
       SingleActionGesture.PlayPause -> pauseUnpause()
       SingleActionGesture.Custom ->
         viewModelScope.launch(Dispatchers.IO) {
@@ -7157,6 +7238,14 @@ class PlayerViewModel(
     setVideoScaleY(1f)
   }
 
+  fun resetPlaybackSpeed() {
+    if (MpvConfigOverridePolicy.isOwnedByMpvConf("speed")) return
+    if (PlaybackSession.state.value.currentItem?.audiobook != null) {
+      AudiobookPlayback.setSpeed(1f)
+    } else {
+      PlaybackSession.setPropertyFloat("speed", 1f)
+    }
+  }
   // ==================== Frame Navigation ====================
 
   fun updateFrameInfo() {
@@ -7805,6 +7894,17 @@ class PlayerViewModel(
     host?.reorderQueueItem(from, to)
   }
 
+  fun removePlaylistItem(index: Int) {
+    // Audiobook queues are managed by AudiobookPlayback; a swipe must not rewrite their tracks.
+    if (PlaybackSession.queue.value.currentItem
+        ?.audiobook != null
+    ) {
+      return
+    }
+    host?.removeQueueItem(index)
+    refreshPlaylistItems()
+  }
+
   /**
    * Refreshes the playlist items to update the currently playing indicator.
    * Called when a new video starts playing to update the playlist UI.
@@ -7827,6 +7927,13 @@ class PlayerViewModel(
           // Load metadata only when the playlist sheet is actually in use.
           loadPlaylistMetadataAsync(updatedItems)
         }
+      } else if (PlaybackSession.queue.value.items
+          .isEmpty()
+      ) {
+        // Removing the last queued row leaves no playlist; publish that instead of keeping the
+        // rows of the queue that no longer exists.
+        metadataCache.evictAll()
+        _playlistItems.value = emptyList()
       }
     }
   }
@@ -7951,34 +8058,95 @@ class PlayerViewModel(
 
   fun cycleRepeatMode() {
     val queue = PlaybackSession.queue.value
+    val current = queue.currentItem
+    if (current?.audiobook != null) return
+    val kind = current?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN
 
-    _repeatMode.value =
-      when (queue.repeatMode) {
+    // Repeat is remembered separately per media kind: cycling while audio is current advances
+    // audio repeat, while video is current advances video repeat. The effective mode drives the
+    // queue and UI.
+    val was =
+      when (kind) {
+        DeclaredPlaybackMediaKind.AUDIO -> _audioRepeatMode.value
+        DeclaredPlaybackMediaKind.VIDEO -> _videoRepeatMode.value
+        else -> _repeatMode.value
+      }
+    val next =
+      when (was) {
         RepeatMode.OFF -> RepeatMode.ONE
         RepeatMode.ONE -> if (queue.isExplicitQueue) RepeatMode.ALL else RepeatMode.OFF
         RepeatMode.ALL -> RepeatMode.OFF
       }
 
-    // Persist the repeat mode
-    playerPreferences.repeatMode.set(_repeatMode.value)
-    PlaybackSession.setRepeatMode(_repeatMode.value)
+    when (kind) {
+      DeclaredPlaybackMediaKind.AUDIO -> {
+        _audioRepeatMode.value = next
+        playerPreferences.audioRepeatMode.set(next)
+      }
+      DeclaredPlaybackMediaKind.VIDEO -> {
+        _videoRepeatMode.value = next
+        playerPreferences.videoRepeatMode.set(next)
+      }
+      else -> {
+        // The kind is not known yet, so let both kinds inherit this choice; applying it to only
+        // one later would undo the cycle as soon as the file reports its type.
+        _audioRepeatMode.value = next
+        _videoRepeatMode.value = next
+        playerPreferences.audioRepeatMode.set(next)
+        playerPreferences.videoRepeatMode.set(next)
+      }
+    }
+
+    // Keep the legacy flag as the last effective choice for launches that predate the media kind.
+    playerPreferences.repeatMode.set(next)
+    _repeatMode.value = next
+    PlaybackSession.setRepeatMode(next)
 
     // Show overlay update instead of toast
-    playerUpdate.value = PlayerUpdates.RepeatMode(_repeatMode.value)
+    playerUpdate.value = PlayerUpdates.RepeatMode(next)
   }
 
   fun toggleShuffle() {
-    _shuffleEnabled.value = !PlaybackSession.queue.value.shuffleEnabled
-
-    // Persist the shuffle state
-    playerPreferences.shuffleEnabled.set(_shuffleEnabled.value)
-    PlaybackSession.setShuffleEnabled(_shuffleEnabled.value)
+    // Shuffle is remembered separately per media kind: toggling while audio is current flips audio
+    // shuffle, while video flips video shuffle. The effective flag drives the queue and UI.
+    val current = PlaybackSession.queue.value.currentItem
+    if (current?.audiobook != null) return
+    val kind = current?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN
+    val was =
+      when (kind) {
+        DeclaredPlaybackMediaKind.AUDIO -> _audioShuffleEnabled.value
+        DeclaredPlaybackMediaKind.VIDEO -> _videoShuffleEnabled.value
+        else -> _shuffleEnabled.value
+      }
+    val next = !was
+    when (kind) {
+      DeclaredPlaybackMediaKind.AUDIO -> {
+        _audioShuffleEnabled.value = next
+        playerPreferences.audioShuffleEnabled.set(next)
+      }
+      DeclaredPlaybackMediaKind.VIDEO -> {
+        _videoShuffleEnabled.value = next
+        playerPreferences.videoShuffleEnabled.set(next)
+      }
+      else -> {
+        // The kind is not known yet, so let both kinds inherit this choice; applying it to only
+        // one later would undo the toggle as soon as the file reports its type.
+        _audioShuffleEnabled.value = next
+        _videoShuffleEnabled.value = next
+        playerPreferences.audioShuffleEnabled.set(next)
+        playerPreferences.videoShuffleEnabled.set(next)
+      }
+    }
+    // Keep the legacy flag as the last effective choice for launches that predate the media kind.
+    playerPreferences.shuffleEnabled.set(next)
+    _shuffleEnabled.value = next
+    PlaybackSession.setShuffleEnabled(next)
 
     // Notify activity to handle shuffle state change
-    host?.onQueueShuffleChanged(_shuffleEnabled.value)
+    host?.onQueueShuffleChanged(next)
 
     // Show overlay update instead of toast
-    playerUpdate.value = PlayerUpdates.Shuffle(_shuffleEnabled.value)
+    playerUpdate.value = PlayerUpdates.Shuffle(next)
   }
 
   // ==================== A-B Loop ====================
@@ -8082,12 +8250,22 @@ class PlayerViewModel(
       playerUpdate.value = PlayerUpdates.ShowText(appContext.getString(R.string.ui_hdr_cannot_be_enabled))
       return
     }
+    // Apply before persisting: if applying the mode fails (or the process dies inside the native
+    // video-output reconfiguration it triggers), the stored preference must not keep asking for a
+    // mode that already crashed once, or every later playback of HDR content crashes the same
+    // way at startup (#1134).
+    val previousMode = _hdrScreenMode.value
+    val applied = applyHdrScreenOutput(mode)
+    if (!applied && mode != HdrScreenMode.OFF) {
+      updateHdrScreenOutputState(previousMode)
+      playerUpdate.value = PlayerUpdates.ShowText(appContext.getString(R.string.ui_hdr_cannot_be_enabled))
+      return
+    }
     decoderPreferences.hdrScreenMode.set(mode)
     decoderPreferences.hdrScreenOutput.set(mode != HdrScreenMode.OFF)
     if (mode != HdrScreenMode.OFF) {
       decoderPreferences.lastHdrMode.set(mode)
     }
-    applyHdrScreenOutput(mode)
     restartAmbientIfActive()
     playerUpdate.value =
       PlayerUpdates.ShowText(
@@ -8117,21 +8295,21 @@ class PlayerViewModel(
     _isHdrScreenOutputEnabled.value = mode != HdrScreenMode.OFF
   }
 
-  private fun applyHdrScreenOutput(mode: HdrScreenMode) {
-    PlaybackSession.withVideoOutput(Unit) { videoOutput ->
+  private fun applyHdrScreenOutput(mode: HdrScreenMode): Boolean =
+    PlaybackSession.withVideoOutput(false) { videoOutput ->
       val resolvedMode = resolveHdrScreenMode(mode, videoOutput)
       updateHdrScreenOutputState(resolvedMode)
-      if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return@withVideoOutput
+      if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return@withVideoOutput false
       runCatching {
         val boostSdr = decoderPreferences.boostSdrToHdr.get()
         // Init-time options are already applied by MPVView. Runtime transitions only need properties.
         applyHdrScreenOutputProperties(resolvedMode, hdrToysDisplayPeakNits(appContext), boostSdr)
         applyHdrToysMode(resolvedMode)
+        true
       }.onFailure { e ->
         Log.e(TAG, "Error applying HDR screen output: mode=$resolvedMode", e)
-      }
+      }.getOrDefault(false)
     }
-  }
 
   /** Re-applies the current HDR mode to a newly loaded video. */
   fun refreshHdrScreenOutputForCurrentVideo() {
@@ -8139,7 +8317,13 @@ class PlayerViewModel(
   }
 
   fun selectAnime4KMode(mode: Anime4KManager.Mode) {
-    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.ANIME4K)) return
+    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.ANIME4K)) {
+      // Shader ownership sits with mpv.conf: the app must not fight it, but say so instead of
+      // silently ignoring the selection while the UI chip suggests otherwise.
+      playerUpdate.value =
+        PlayerUpdates.ShowText(appContext.getString(R.string.mpv_config_owned_message))
+      return
+    }
     if (mode != Anime4KManager.Mode.OFF && MediaCodecEmbed.blocks(appContext, R.string.pref_anime4k_title)) return
     // ArtCNN only hooks the LUMA plane, which HW+ frames don't have.
     if (mode == Anime4KManager.Mode.ARTCNN &&
@@ -8159,11 +8343,13 @@ class PlayerViewModel(
               selectRuntimeStableAnime4K(
                 mode = mode,
                 quality = decoderPreferences.anime4kQuality.get(),
-                context = appContext,
                 enableIn4k = decoderPreferences.anime4kIn4k.get(),
               )
             if (selection.mode == Anime4KManager.Mode.OFF) {
               clearAnime4KShaders()
+              selection.reason?.let { reason ->
+                playerUpdate.value = PlayerUpdates.ShowText(reason)
+              }
               true
             } else {
               anime4kManager.setPostFilters(
@@ -8183,6 +8369,12 @@ class PlayerViewModel(
 
         if (shouldRefreshShaderStack) {
           restartHdrScreenOutputAndAmbientIfActive()
+        } else {
+          // The chain could not be built (shader files unavailable): the preference was
+          // already written, so tell the user instead of leaving a mode selected that
+          // nothing in mpv actually applied.
+          playerUpdate.value =
+            PlayerUpdates.ShowText(appContext.getString(R.string.player_anime4k_unavailable))
         }
       }.onFailure { error ->
         Log.e(TAG, "Failed to apply Anime4K mode ${mode.name}", error)
